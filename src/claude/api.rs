@@ -40,7 +40,11 @@ fn model_windows(limits: &Value) -> Vec<ModelWindow> {
             if model.is_empty() {
                 return None;
             }
-            let percent = item.get("percent")?.as_f64()?;
+            // percent が無い・null の枠は 0% として扱う（数以外の値なら、その枠だけ読まない）。
+            let percent = match item.get("percent") {
+                None | Some(Value::Null) => 0.0,
+                Some(value) => value.as_f64()?,
+            };
             let resets_at = item.get("resets_at").and_then(Value::as_str).and_then(parse_rfc3339);
             Some(ModelWindow { model: model.to_string(), window: Window { percent, resets_at } })
         })
@@ -104,6 +108,17 @@ mod tests {
             assert_eq!(usage.five_hour, Some(Window { percent: 50.0, resets_at: None }), "{limits}");
             assert!(usage.models.is_empty(), "{limits}");
         }
+    }
+
+    #[test]
+    fn model_limit_without_percent_is_zero() {
+        let body = br#"{"limits": [
+            {"group": "weekly", "percent": null, "resets_at": null, "scope": {"model": {"display_name": "A"}}},
+            {"group": "weekly", "scope": {"model": {"display_name": "B"}}}
+        ]}"#;
+        let models = parse_usage(body).unwrap().models;
+        assert_eq!(models.len(), 2);
+        assert!(models.iter().all(|m| m.window == Window { percent: 0.0, resets_at: None }));
     }
 
     #[test]
