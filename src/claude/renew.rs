@@ -1,6 +1,6 @@
 //! 期限切れのトークンを Claude Code 自身に更新させる。
 //!
-//! Claude Code を窓なしで起動し、stream-json の初期化だけを行って終える。プロンプトは送らない。
+//! Claude Code をウィンドウを出さずに起動し、stream-json の初期化だけを行って終える。プロンプトは送らない。
 //! 資格情報のファイルの更新は Claude Code が行い、NORN は書き込まない。
 
 use std::io::Write;
