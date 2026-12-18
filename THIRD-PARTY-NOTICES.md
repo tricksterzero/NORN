@@ -1,6 +1,6 @@
 # 第三者の表示（Third-party notices）
 
-NORN の配布物（`NORN.exe` とそれを収めた zip）に含まれる、第三者の著作物の表示です。
+NORN の配布物（`NORN.exe` とそれを収めた zip）に含まれる、第三者の著作物の表示です。NORN 自身のライセンスは [LICENSE](LICENSE)（MIT）です。
 
 ## 1. Rust のクレート
 
