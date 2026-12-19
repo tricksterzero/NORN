@@ -149,21 +149,23 @@ fn run(options: &RunOptions) -> Result<(), String> {
     } else {
         Box::new(clipboard::open_in_browser)
     };
-    let result = host::run(
-        sources(&ALL_SERVICES, options.mock)?,
-        host::Options {
-            exit_after_secs: options.exit_after_secs,
-            fixed_interval_secs: options.mock_interval_secs,
-            config,
-            config_path,
-            // 起動の引数で選んだタスクバーは、設定より優先する（設定ファイルは書き換えない）。
-            taskbar_override: options.taskbar.clone(),
-            language,
-            latest,
-            autostart_key: options.autostart_key.clone().unwrap_or_else(|| autostart::RUN_KEY.to_string()),
-            open_url,
-        },
-    );
+    let result = sources(&ALL_SERVICES, options.mock).and_then(|sources| {
+        host::run(
+            sources,
+            host::Options {
+                exit_after_secs: options.exit_after_secs,
+                fixed_interval_secs: options.mock_interval_secs,
+                config,
+                config_path,
+                // 起動の引数で選んだタスクバーは、設定より優先する（設定ファイルは書き換えない）。
+                taskbar_override: options.taskbar.clone(),
+                language,
+                latest,
+                autostart_key: options.autostart_key.clone().unwrap_or_else(|| autostart::RUN_KEY.to_string()),
+                open_url,
+            },
+        )
+    });
     if let Err(message) = &result {
         // コンソールの無い起動でも残るように、ログに書く。
         log::line(&format!("error: {message}"));
