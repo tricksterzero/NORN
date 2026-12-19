@@ -71,6 +71,23 @@ impl RenewGate {
     }
 }
 
+/// 更新を試みた結果のログの1行。`answered` は Claude Code の応答、`renewed` は新しいトークンを読めたか、
+/// `gave_up` は続けて失敗した回数が上限に達したか（`renewed` のときは見ない）。
+pub fn message(answered: &Result<bool, String>, renewed: bool, gave_up: bool) -> String {
+    let result = match (answered, renewed) {
+        (_, true) => return "claude: renewal by Claude Code: the token was renewed".to_string(),
+        (Ok(true), false) => "Claude Code answered, but the token was not renewed".to_string(),
+        (Ok(false), false) => "Claude Code answered with an error".to_string(),
+        (Err(error), false) => error.clone(),
+    };
+    let next = if gave_up {
+        format!("gave up after {MAX_FAILURES} failures until the credentials file changes")
+    } else {
+        format!("will try again in {} minutes at the earliest", ATTEMPT_INTERVAL_SECS / 60)
+    };
+    format!("claude: renewal by Claude Code failed: {result}; {next}")
+}
+
 /// 起動から初期化の応答までの時間切れ。
 const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(30);
 /// stdin を閉じてから終わるまでを待つ時間。
@@ -229,6 +246,28 @@ mod tests {
         let gate = RenewGate::default().record(0, stamp(1), false, stamp(9));
         let gate = gate.record(ATTEMPT_INTERVAL_SECS, stamp(1), false, stamp(9));
         assert_eq!(gate.failures, 2);
+    }
+
+    #[test]
+    fn messages() {
+        let renewed = "claude: renewal by Claude Code: the token was renewed";
+        assert_eq!(message(&Ok(true), true, false), renewed);
+        assert_eq!(message(&Ok(true), true, true), renewed);
+        assert_eq!(
+            message(&Ok(true), false, false),
+            "claude: renewal by Claude Code failed: Claude Code answered, but the token was not renewed; \
+             will try again in 10 minutes at the earliest"
+        );
+        assert_eq!(
+            message(&Ok(false), false, true),
+            "claude: renewal by Claude Code failed: Claude Code answered with an error; \
+             gave up after 3 failures until the credentials file changes"
+        );
+        assert_eq!(
+            message(&Err("cannot start claude: not found".into()), false, false),
+            "claude: renewal by Claude Code failed: cannot start claude: not found; \
+             will try again in 10 minutes at the earliest"
+        );
     }
 
     #[test]

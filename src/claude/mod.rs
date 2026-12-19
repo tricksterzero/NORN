@@ -58,7 +58,7 @@ impl ClaudeSource {
             return None;
         }
         let answered = (self.renewer)();
-        let renewed = match (answered, self.read_credentials()) {
+        let renewed = match (&answered, self.read_credentials()) {
             (Ok(true), ReadResult::Found(new)) if !new.is_expired(now) && Some(&new.token) != old.map(|o| &o.token) => {
                 Some(new)
             }
@@ -66,6 +66,8 @@ impl ClaudeSource {
         };
         let stamp_after = credentials::stamp(&self.credentials_path);
         self.gate = self.gate.record(now, stamp_before, renewed.is_some(), stamp_after);
+        let gave_up = self.gate.gave_up(stamp_before);
+        crate::log::line(&renew::message(&answered, renewed.is_some(), gave_up));
         renewed
     }
 
