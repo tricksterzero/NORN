@@ -1,12 +1,18 @@
 //! NORN — Claude・Codex・Muse Code の使用量を Windows のタスクバーに表示する常駐アプリ。
 //!
-//! `--run` で常駐し、メインのタスクバーに使用量を表示する（取得の状態はコンソールにも書く）。
+//! 引数なし（または `--run`）で常駐し、タスクバーに使用量を表示する。取得の状態などは設定フォルダの `norn.log` に書く。
 //! サービスを指定すると、そのサービスの使用量を1回ずつ取得して表示する。
+//! コンソールのウィンドウは出さない。コンソールから起動したときは、そのコンソールに書く。
+
+// テストはコンソールのアプリのままにする（テストの実行ファイルの出力を読むため）。
+#![cfg_attr(not(test), windows_subsystem = "windows")]
 
 mod args;
+mod autostart;
 mod bar;
 mod canvas;
 mod claude;
+mod clipboard;
 mod codex;
 mod config;
 mod display;
@@ -17,6 +23,7 @@ mod http;
 mod idle;
 mod lang;
 mod layout;
+mod log;
 mod menu;
 mod mock;
 mod muse;
@@ -37,6 +44,7 @@ mod test_dir;
 mod text;
 mod time;
 mod tray_area;
+mod update;
 mod usage;
 mod view;
 
@@ -101,38 +109,65 @@ fn fetch_once(services: &[ServiceId]) -> Result<(), String> {
     Ok(())
 }
 
-/// 設定ファイルを読み、読んだ場所・読めなかったところ・使う言語をコンソールへ書く。
+/// 設定ファイルを読み、読んだ場所・読めなかったところ・使う言語をログに書く。
 /// 設定フォルダが決まらなければ、既定値を使う。
+/// ログは設定フォルダに書く。
 fn load_config(dir: Option<PathBuf>) -> (config::Config, Option<PathBuf>, lang::Language) {
-    let clock = time::local_clock();
-    let Some(path) = dir.or_else(config::default_dir).map(|dir| dir.join(config::FILE_NAME)) else {
-        println!("{clock} config: APPDATA is not set; using the defaults");
+    let Some(dir) = dir.or_else(config::default_dir) else {
+        log::line("config: APPDATA is not set; using the defaults (no log file)");
         let config = config::Config::default();
         let language = config.language.resolve(lang::ui_language());
         return (config, None, language);
     };
+    log::start(Some(&dir));
+    let path = dir.join(config::FILE_NAME);
     let (config, warnings) = config::load(&path);
-    println!("{clock} config: {}", path.display());
+    log::line(&format!("NORN {} started; config: {}", env!("CARGO_PKG_VERSION"), path.display()));
     for warning in warnings {
-        println!("{clock} config: {warning}");
+        log::line(&format!("config: {warning}"));
     }
     let language = config.language.resolve(lang::ui_language());
-    println!("{clock} language: {language:?} ({})", config.language.as_str());
+    log::line(&format!("language: {language:?} ({})", config.language.as_str()));
     (config, Some(path), language)
 }
 
 fn run(options: &RunOptions) -> Result<(), String> {
     let (config, config_path, language) = load_config(options.config_dir.clone());
-    host::run(
+    // 模擬の起動では GitHub に問い合わせず、ブラウザーも開かない。
+    let latest: update::NewSource = if options.mock {
+        let tag = options.mock_latest.clone().unwrap_or_else(|| update::CURRENT.to_string());
+        Box::new(move || Box::new(update::MockLatest { tag: tag.clone() }))
+    } else {
+        Box::new(|| Box::new(update::GitHub))
+    };
+    let open_url: host::OpenUrl = if options.mock {
+        Box::new(|url| {
+            log::line(&format!("mock: would open {url}"));
+            Ok(())
+        })
+    } else {
+        Box::new(clipboard::open_in_browser)
+    };
+    let result = host::run(
         sources(&ALL_SERVICES, options.mock)?,
-        options.exit_after_secs,
-        options.mock_interval_secs,
-        config,
-        config_path,
-        // 起動の引数で選んだタスクバーは、設定より優先する（設定ファイルは書き換えない）。
-        options.taskbar.clone(),
-        language,
-    )
+        host::Options {
+            exit_after_secs: options.exit_after_secs,
+            fixed_interval_secs: options.mock_interval_secs,
+            config,
+            config_path,
+            // 起動の引数で選んだタスクバーは、設定より優先する（設定ファイルは書き換えない）。
+            taskbar_override: options.taskbar.clone(),
+            language,
+            latest,
+            autostart_key: options.autostart_key.clone().unwrap_or_else(|| autostart::RUN_KEY.to_string()),
+            open_url,
+        },
+    );
+    if let Err(message) = &result {
+        // コンソールの無い起動でも残るように、ログに書く。
+        log::line(&format!("error: {message}"));
+    }
+    result
 }
 
 /// タスクバーと、`--taskbar` に渡すモニターの識別子を一覧する。
@@ -146,7 +181,20 @@ fn list_taskbars() {
     }
 }
 
+/// 出力の先が無ければ（コンソールから起動し、出力を振り向けていない）、親のコンソールにつなぐ。
+/// 出力をファイルやパイプへ振り向けたときは、そのまま使う。
+fn attach_parent_console() {
+    use windows::Win32::System::Console::{ATTACH_PARENT_PROCESS, AttachConsole, GetStdHandle, STD_OUTPUT_HANDLE};
+    let has_output =
+        unsafe { GetStdHandle(STD_OUTPUT_HANDLE) }.is_ok_and(|handle| !handle.is_invalid() && !handle.0.is_null());
+    if !has_output {
+        // 親にコンソールが無ければ失敗するだけ（そのときは出力を捨てる）。
+        let _ = unsafe { AttachConsole(ATTACH_PARENT_PROCESS) };
+    }
+}
+
 fn main() {
+    attach_parent_console();
     let args: Vec<String> = std::env::args().skip(1).collect();
     let mode = match args::parse(&args) {
         Ok(mode) => mode,

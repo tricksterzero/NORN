@@ -236,7 +236,7 @@ fn horizontal(dir: &Path) {
 fn popups(dir: &Path) {
     use crate::config::BarToggles;
     use crate::lang::Language;
-    use crate::popup::{render as render_popup, sections};
+    use crate::popup::{Contents, render as render_popup, sections};
     use crate::time::local_time;
     use windows::Win32::System::Time::TIME_ZONE_INFORMATION;
 
@@ -281,7 +281,10 @@ fn popups(dir: &Path) {
     let drawn: Vec<(&str, Pixmap)> = cases
         .iter()
         .map(|(name, states, language, dark, dpi)| {
-            let shown = sections(states, &BarToggles::ALL, *language, NOW, &local);
+            // 1つ目には、新しいバージョンの案内の行を付ける。
+            let notice = (*name == "ja, dark")
+                .then(|| crate::lang::fill(crate::lang::text(*language, crate::lang::Text::UpdateNotice), "v0.2.0"));
+            let shown = Contents { sections: sections(states, &BarToggles::ALL, *language, NOW, &local), notice };
             (*name, render_popup(&shown, *dpi, *dark, &mut text))
         })
         .collect();

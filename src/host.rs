@@ -12,9 +12,12 @@
 //! 設定のダイアログ（モードレス）とポップアップはこのウィンドウのコンテキストが持ち、閉じる要求
 //! （`WM_NORN_SETTINGS_CLOSED`・`WM_NORN_POPUP_CLOSED`）を受けて壊す。このウィンドウが壊れるときも、コンテキストと
 //! 一緒に壊れる。ポップアップは、バーの左クリックで開き、開いているときの同じバーの左クリックで閉じる。
+//! 新しいバージョンの確認は別のスレッドで行い、結果を置いて `WM_NORN_UPDATE` を投げる。新しいバージョンがあれば、
+//! ポップアップとメニューに出す。メニューから選ぶと、更新の案内（ページを開く・winget のコマンド）を出す。
 
 use std::cell::{Cell, RefCell};
 use std::path::PathBuf;
+use std::sync::{Arc, Mutex};
 
 use windows::Win32::Foundation::{HINSTANCE, HWND, LPARAM, LRESULT, POINT, WPARAM};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
@@ -34,7 +37,8 @@ use crate::poller::{self, Environment, Poller, Sources};
 use crate::popup::{self, PopupWindow};
 use crate::settings::{self, SettingsWindow};
 use crate::taskbar::{self, Monitor};
-use crate::{idle, report, time};
+use crate::update::{self, Check, Checker, Install, NewSource, Release};
+use crate::{autostart, clipboard, idle, log, report, time};
 
 /// 取得の状態が変わった（取得のスレッドから投げる）。
 pub const WM_NORN_STATE: u32 = WM_APP + 1;
@@ -48,6 +52,8 @@ const WM_NORN_SETTINGS_CLOSED: u32 = WM_APP + 4;
 const WM_NORN_POPUP: u32 = WM_APP + 5;
 /// ポップアップを閉じる（ポップアップが前面でなくなったとき・Esc で投げる。`WPARAM` はポップアップの HWND）。
 const WM_NORN_POPUP_CLOSED: u32 = WM_APP + 6;
+/// 新しいバージョンの確認の結果を置いた（確認のスレッドから投げる）。
+const WM_NORN_UPDATE: u32 = WM_APP + 7;
 /// `--exit-after` のタイマー。
 const TIMER_EXIT: usize = 1;
 /// タスクバーの様子（大きさ・向き・ほかのアプリの子ウィンドウ・DPI・明暗）を見直すタイマー。
@@ -61,7 +67,7 @@ struct HostContext {
     instance: HINSTANCE,
     poller: Poller,
     display: RefCell<Display>,
-    /// 最後にコンソールへ書いた状態と置き場所（同じ内容を繰り返し書かない）。
+    /// 最後にログへ書いた状態と置き場所（同じ内容を繰り返し書かない）。
     last_report: RefCell<String>,
     last_shown: RefCell<String>,
     /// エクスプローラーがタスクバーを作り直したときに送るメッセージ（`RegisterWindowMessageW` の値）。
@@ -80,25 +86,37 @@ struct HostContext {
     settings: RefCell<Option<SettingsWindow>>,
     /// 開いているポップアップ。
     popup: RefCell<Option<PopupWindow>>,
+    /// 新しいバージョンの確認の先を作る（確認を on にするたびに作る）。
+    latest: NewSource,
+    /// 確認のスレッド（確認が off なら `None`）。
+    checker: RefCell<Option<Checker>>,
+    /// 確認のスレッドが置いた、まだ受け取っていない結果。
+    check_result: Arc<Mutex<Option<Check>>>,
+    /// 分かっている新しいバージョン。
+    newer: RefCell<Option<Release>>,
+    /// 自動起動を登録するキー（`HKEY_CURRENT_USER` の下）。
+    autostart_key: String,
+    /// ページをブラウザーで開く（模擬の起動では、開かずにログに書く）。
+    open_url: OpenUrl,
 }
 
-/// `text` が `last` と違えば、コンソールへ書いて覚える。
+/// `text` が `last` と違えば、ログに書いて覚える。
 fn print_if_changed(last: &RefCell<String>, text: String) {
     let mut last = last.borrow_mut();
     if *last != text {
-        println!("{} {text}", time::local_clock());
+        log::line(&text);
         *last = text;
     }
 }
 
 impl HostContext {
-    /// 取得の状態が変わった。状態をコンソールへ書き、描き直す。
+    /// 取得の状態が変わった。状態をログに書き、描き直す。
     fn update(&self) {
         print_if_changed(&self.last_report, report::describe_all(&self.poller.snapshot(), time::now_unix()));
         self.follow();
     }
 
-    /// 描き直す（前回と同じ内容なら描かない）。置き場所が前に書いたものと違えば、コンソールへ書く。
+    /// 描き直す（前回と同じ内容なら描かない）。置き場所が前に書いたものと違えば、ログに書く。
     fn follow(&self) {
         let states = self.poller.snapshot();
         let now = time::now_unix();
@@ -115,13 +133,12 @@ impl HostContext {
     }
 
     /// ポップアップの中身。
-    fn popup_sections(
-        &self,
-        states: &[(poller::ServiceId, crate::state::ServiceState)],
-        now: i64,
-    ) -> Vec<popup::Section> {
+    fn popup_contents(&self, states: &[(poller::ServiceId, crate::state::ServiceState)], now: i64) -> popup::Contents {
         let bars = self.config.borrow().bars;
-        popup::sections(states, &bars, self.language.get(), now, &|unix| time::local_time(unix, None))
+        let language = self.language.get();
+        let sections = popup::sections(states, &bars, language, now, &|unix| time::local_time(unix, None));
+        let notice = self.newer.borrow().as_ref().map(|release| fill(text(language, Text::UpdateNotice), &release.tag));
+        popup::Contents { sections, notice }
     }
 
     /// 開いているポップアップを描き直す（変わっていなければ描かない）。バーが無くなっていたら閉じる。
@@ -129,11 +146,11 @@ impl HostContext {
         let Ok(mut slot) = self.popup.try_borrow_mut() else { return };
         let Some(open) = slot.as_mut() else { return };
         let result = match popup::placement_of(open.bar()) {
-            Some(placement) => open.update(placement, self.popup_sections(states, now)),
+            Some(placement) => open.update(placement, self.popup_contents(states, now)),
             None => Err("the bar is gone".to_string()),
         };
         if let Err(message) = result {
-            println!("{} popup closed: {message}", time::local_clock());
+            log::line(&format!("popup closed: {message}"));
             let closed = slot.take();
             drop(slot);
             drop(closed);
@@ -149,13 +166,13 @@ impl HostContext {
             return;
         }
         let Some(placement) = popup::placement_of(bar) else { return };
-        let sections = self.popup_sections(&self.poller.snapshot(), time::now_unix());
-        if sections.is_empty() {
+        let contents = self.popup_contents(&self.poller.snapshot(), time::now_unix());
+        if contents == popup::Contents::default() {
             return;
         }
-        match PopupWindow::open(self.instance, host, WM_NORN_POPUP_CLOSED, bar, placement, sections) {
+        match PopupWindow::open(self.instance, host, WM_NORN_POPUP_CLOSED, bar, placement, contents) {
             Ok(open) => *self.popup.borrow_mut() = Some(open),
-            Err(message) => println!("{} popup: {message}", time::local_clock()),
+            Err(message) => log::line(&format!("popup: {message}")),
         }
     }
 
@@ -163,7 +180,7 @@ impl HostContext {
     fn take_tray_readings(&self) {
         if let Ok(mut display) = self.display.try_borrow_mut() {
             for line in display.take_readings() {
-                println!("{} {line}", time::local_clock());
+                log::line(&line);
             }
         }
         self.follow();
@@ -171,7 +188,7 @@ impl HostContext {
 
     /// エクスプローラーがタスクバーを作り直した。覚えたことを捨てて置き直す（後は定期の見直しに任せる）。
     fn on_taskbar_created(&self) {
-        println!("{} TaskbarCreated", time::local_clock());
+        log::line("TaskbarCreated");
         if let Ok(mut display) = self.display.try_borrow_mut() {
             display.forget_taskbars();
         }
@@ -180,7 +197,8 @@ impl HostContext {
 
     /// 右クリックのメニューを `point` に出し、選ばれた操作をする。
     fn show_menu(&self, hwnd: HWND, point: POINT) {
-        let command = menu::track(hwnd, &self.modal, self.language.get(), point);
+        let update = self.newer.borrow().as_ref().map(|release| release.tag.clone());
+        let command = menu::track(hwnd, &self.modal, self.language.get(), point, update.as_deref());
         if self.modal.exit_pending() {
             // メニューの間に閉じる要求が来た。メニューは閉じたので、改めて閉じる。
             post_close(hwnd);
@@ -188,13 +206,87 @@ impl HostContext {
         }
         match command {
             Some(Command::Refresh) => {
-                println!("{} refresh requested", time::local_clock());
+                log::line("refresh requested");
                 self.poller.refresh();
             }
             Some(Command::Settings) => self.open_settings(hwnd, point),
+            Some(Command::Update) => self.guide_update(hwnd),
             Some(Command::Exit) => post_close(hwnd),
             None => {}
         }
+    }
+
+    /// 更新の案内: zip から使っていればリリースのページを開き、winget で入れていればコマンドをクリップボードに
+    /// コピーして、メッセージボックスで案内する。
+    fn guide_update(&self, hwnd: HWND) {
+        let Some(release) = self.newer.borrow().clone() else { return };
+        let exe = std::env::current_exe().unwrap_or_default();
+        match update::install_of(&exe) {
+            Install::Zip => {
+                let url = release.page_url();
+                log::line(&format!("update: opening {url}"));
+                if let Err(message) = (self.open_url)(&url) {
+                    log::line(&format!("update: {message}"));
+                }
+            }
+            Install::Winget => {
+                let command = update::winget_command();
+                if let Err(message) = clipboard::copy_text(hwnd, &command) {
+                    log::line(&format!("update: clipboard: {message}"));
+                }
+                let language = self.language.get();
+                log::line("update: showing the winget guide");
+                menu::message(
+                    hwnd,
+                    &self.modal,
+                    text(language, Text::UpdateTitle),
+                    &fill(text(language, Text::WingetGuide), &command),
+                );
+                if self.modal.exit_pending() {
+                    // 案内の間に閉じる要求が来た。案内は閉じたので、改めて閉じる。
+                    post_close(hwnd);
+                }
+            }
+        }
+    }
+
+    /// 確認の設定に合わせて、確認のスレッドを始める・止める。止めたら、分かっている新しいバージョンも忘れる。
+    fn sync_checker(&self, hwnd: HWND) {
+        let on = self.config.borrow().check_updates;
+        let mut checker = self.checker.borrow_mut();
+        if on && checker.is_none() {
+            let (slot, target) = (Arc::clone(&self.check_result), hwnd.0 as isize);
+            *checker = Some(Checker::start(
+                (self.latest)(),
+                Box::new(move |check| {
+                    *slot.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(check);
+                    let _ = unsafe { PostMessageW(Some(HWND(target as _)), WM_NORN_UPDATE, WPARAM(0), LPARAM(0)) };
+                }),
+            ));
+            log::line("update: checking enabled");
+        } else if !on && checker.is_some() {
+            *checker = None;
+            *self.newer.borrow_mut() = None;
+            log::line("update: checking disabled");
+        }
+    }
+
+    /// 確認の結果を受け取る。確認が off なら（止める前に置かれた結果）捨てる。
+    fn take_check_result(&self) {
+        let Some(check) = self.check_result.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).take() else {
+            return;
+        };
+        if self.checker.borrow().is_none() {
+            return;
+        }
+        log::line(&update::describe(&check));
+        match check {
+            Check::Newer(release) => *self.newer.borrow_mut() = Some(release),
+            Check::Current => *self.newer.borrow_mut() = None,
+            // 分からなかったときは、前に分かったことを残す。
+            Check::NoInfo(_) | Check::Failed(_) => {}
+        }
+        self.follow();
     }
 
     /// 設定のダイアログを `point` のあるモニターに開く。開いていれば前に出す。
@@ -207,42 +299,55 @@ impl HostContext {
             taskbar::all_taskbars().into_iter().filter_map(|taskbar| taskbar.monitor).collect();
         // HWND は値にして持つ（ダイアログより先にこのウィンドウが壊れても、`context` が `None` を返すだけ）。
         let target = hwnd.0 as isize;
+        let exe = std::env::current_exe().unwrap_or_default();
         let created = SettingsWindow::create(
             self.config.borrow().clone(),
+            autostart::is_registered(&self.autostart_key, &exe),
             &monitors,
             self.language.get(),
             point,
-            Box::new(move |config| apply_settings(HWND(target as _), config)),
+            Box::new(move |config, autostart| apply_settings(HWND(target as _), config, autostart)),
             Box::new(move || {
                 let _ = unsafe { PostMessageW(Some(HWND(target as _)), WM_NORN_SETTINGS_CLOSED, WPARAM(0), LPARAM(0)) };
             }),
         );
         match created {
             Ok(window) => *self.settings.borrow_mut() = Some(window),
-            Err(message) => println!("{} settings: {message}", time::local_clock()),
+            Err(message) => log::line(&format!("settings: {message}")),
         }
     }
 
-    /// 設定のダイアログの OK: 保存してから反映する。保存できなければ反映せず、ダイアログに出す文を返す。
-    fn apply_settings(&self, config: Config) -> Result<(), String> {
+    /// 設定のダイアログの OK: 保存してから反映し、自動起動を変えたなら登録を書く。保存できなければ反映せず、
+    /// ダイアログに出す文を返す。登録を書けなければ（設定は反映したまま）、ダイアログに出す文を返す。
+    fn apply_settings(&self, hwnd: HWND, config: Config, autostart: Option<bool>) -> Result<(), String> {
         let language = self.language.get();
         let Some(path) = &self.config_path else {
             return Err(text(language, Text::NoConfigFolder).to_string());
         };
         config::save(path, &config).map_err(|error| fill(text(language, Text::SaveFailed), &error.to_string()))?;
-        println!("{} settings saved: {}", time::local_clock(), path.display());
+        log::line(&format!("settings saved: {}", path.display()));
         self.language.set(config.language.resolve(lang::ui_language()));
         *self.taskbar_override.borrow_mut() = None;
         *self.config.borrow_mut() = config;
+        self.sync_checker(hwnd);
         self.follow();
+        if let Some(on) = autostart {
+            let exe = std::env::current_exe()
+                .map_err(|error| fill(text(language, Text::AutostartFailed), &error.to_string()))?;
+            autostart::set(&self.autostart_key, &exe, on).map_err(|error| {
+                log::line(&format!("autostart: {error}"));
+                fill(text(language, Text::AutostartFailed), &error)
+            })?;
+            log::line(&format!("autostart: {} ({})", if on { "registered" } else { "removed" }, exe.display()));
+        }
         Ok(())
     }
 }
 
 /// 設定のダイアログの OK（`hwnd` は常駐のウィンドウ）。
-fn apply_settings(hwnd: HWND, config: Config) -> Result<(), String> {
+fn apply_settings(hwnd: HWND, config: Config, autostart: Option<bool>) -> Result<(), String> {
     match context(hwnd) {
-        Some(context) => context.apply_settings(config),
+        Some(context) => context.apply_settings(hwnd, config, autostart),
         None => Err("NORN is closing".to_string()),
     }
 }
@@ -270,19 +375,44 @@ fn exit_timer_ms(exit_after_secs: u32) -> u32 {
     exit_after_secs.saturating_mul(1000)
 }
 
+/// ページをブラウザーで開く。
+pub type OpenUrl = Box<dyn Fn(&str) -> Result<(), String>>;
+
+/// 常駐のしかた。
+pub struct Options {
+    /// この秒数がたったら終わる。
+    pub exit_after_secs: Option<u32>,
+    /// 決まった取得の間隔（秒。模擬の取得で間隔を縮めるとき）。`None` なら操作の様子から決める。
+    pub fixed_interval_secs: Option<u32>,
+    /// 設定ファイルの設定。
+    pub config: Config,
+    /// 設定ファイルの場所（決まらなければ `None` で、保存できない）。
+    pub config_path: Option<PathBuf>,
+    /// 起動の引数で選んだタスクバー（設定より優先する）。
+    pub taskbar_override: Option<TaskbarChoice>,
+    /// メニューとダイアログの言語。
+    pub language: Language,
+    /// 新しいバージョンの確認の先を作る。
+    pub latest: NewSource,
+    /// 自動起動を登録するキー（`HKEY_CURRENT_USER` の下）。
+    pub autostart_key: String,
+    /// ページをブラウザーで開く。
+    pub open_url: OpenUrl,
+}
+
 /// 隠したウィンドウを作って取得を始め、ウィンドウが壊れるまでメッセージを回す。
-/// `fixed_interval_secs` は決まった取得の間隔（秒。模擬の取得で間隔を縮めるとき）。`None` なら操作の様子から決める。
-/// `config` は設定ファイルの設定で、`config_path` はその場所（決まらなければ `None` で、保存できない）。
-/// `taskbar_override` は起動の引数で選んだタスクバーで、設定より優先する。メニューとダイアログは `language` で出す。
-pub fn run(
-    sources: Sources,
-    exit_after_secs: Option<u32>,
-    fixed_interval_secs: Option<u32>,
-    config: Config,
-    config_path: Option<PathBuf>,
-    taskbar_override: Option<TaskbarChoice>,
-    language: Language,
-) -> Result<(), String> {
+pub fn run(sources: Sources, options: Options) -> Result<(), String> {
+    let Options {
+        exit_after_secs,
+        fixed_interval_secs,
+        config,
+        config_path,
+        taskbar_override,
+        language,
+        latest,
+        autostart_key,
+        open_url,
+    } = options;
     let instance = unsafe { GetModuleHandleW(PCWSTR::null()) }.map_err(|e| format!("GetModuleHandleW: {e}"))?;
     let class = WNDCLASSEXW {
         cbSize: size_of::<WNDCLASSEXW>() as u32,
@@ -355,11 +485,18 @@ pub fn run(
         modal: ModalState::default(),
         settings: RefCell::new(None),
         popup: RefCell::new(None),
+        latest,
+        checker: RefCell::new(None),
+        check_result: Arc::new(Mutex::new(None)),
+        newer: RefCell::new(None),
+        autostart_key,
+        open_url,
     }));
     unsafe { SetWindowLongPtrW(hwnd, GWLP_USERDATA, raw_context as isize) };
     // 取得を待たずに、未取得の状態で一度置く。
     if let Some(context) = context(hwnd) {
         context.update();
+        context.sync_checker(hwnd);
     }
     unsafe { SetTimer(Some(hwnd), TIMER_FOLLOW, FOLLOW_INTERVAL_MS, None) };
     if let Some(secs) = exit_after_secs {
@@ -392,6 +529,12 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
         WM_NORN_STATE => {
             if let Some(context) = context(hwnd) {
                 context.update();
+            }
+            LRESULT(0)
+        }
+        WM_NORN_UPDATE => {
+            if let Some(context) = context(hwnd) {
+                context.take_check_result();
             }
             LRESULT(0)
         }

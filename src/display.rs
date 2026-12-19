@@ -59,7 +59,7 @@ fn is_chosen(choice: &TaskbarChoice, is_main: bool, monitor_id: Option<&str>) ->
     }
 }
 
-/// コンソールに書くタスクバーの名前。
+/// ログに書くタスクバーの名前。
 fn taskbar_label(taskbar: &Taskbar) -> String {
     let kind = if taskbar.is_main { "main" } else { "secondary" };
     match &taskbar.monitor {

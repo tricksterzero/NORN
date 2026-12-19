@@ -1,4 +1,4 @@
-//! 取得の状態をコンソール向けの文字列にする（1回取得と常駐の記録で使う）。
+//! 取得の状態を文字列にする（1回取得の出力と常駐のログで使う）。
 
 use crate::poller::ServiceId;
 use crate::state::{ServiceState, Status};

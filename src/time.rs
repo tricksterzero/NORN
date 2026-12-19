@@ -6,10 +6,10 @@ use windows::Win32::Foundation::{FILETIME, SYSTEMTIME};
 use windows::Win32::System::SystemInformation::GetLocalTime;
 use windows::Win32::System::Time::{FileTimeToSystemTime, SystemTimeToTzSpecificLocalTime, TIME_ZONE_INFORMATION};
 
-/// 今の地方時の時刻（`HH:MM:SS`）。コンソールに書く行の頭に付ける。
-pub fn local_clock() -> String {
+/// 今の地方時の日付と時刻（`YYYY-MM-DD HH:MM:SS`）。ログの行の頭に付ける。
+pub fn local_timestamp() -> String {
     let now = unsafe { GetLocalTime() };
-    format!("{:02}:{:02}:{:02}", now.wHour, now.wMinute, now.wSecond)
+    format!("{:04}-{:02}-{:02} {:02}:{:02}:{:02}", now.wYear, now.wMonth, now.wDay, now.wHour, now.wMinute, now.wSecond)
 }
 
 /// 地方時の日時（分まで）。値の範囲は `new` で確かめる。

@@ -134,11 +134,21 @@ pub enum Text {
     ServerError,
     /// 状態: 応答の形が読めない。
     ProtocolError,
+    /// メニュー: 新しいバージョン（`{}`）がある。選ぶと更新の案内を出す。
+    UpdateAvailable,
+    /// ポップアップ: 新しいバージョン（`{}`）がある。
+    UpdateNotice,
+    /// 更新の案内の見出し。
+    UpdateTitle,
+    /// winget で入れたときの更新の案内（`{}` はコマンド）。
+    WingetGuide,
+    /// 設定: 自動起動を変えられなかった（`{}` は理由）。
+    AutostartFailed,
 }
 
 /// 全てのキー（テストで使う）。
 #[cfg(test)]
-const ALL_TEXTS: [Text; 35] = [
+const ALL_TEXTS: [Text; 40] = [
     Text::Refresh,
     Text::Settings,
     Text::Exit,
@@ -174,6 +184,11 @@ const ALL_TEXTS: [Text; 35] = [
     Text::NetworkError,
     Text::ServerError,
     Text::ProtocolError,
+    Text::UpdateAvailable,
+    Text::UpdateNotice,
+    Text::UpdateTitle,
+    Text::WingetGuide,
+    Text::AutostartFailed,
 ];
 
 fn ja(key: Text) -> &'static str {
@@ -213,6 +228,13 @@ fn ja(key: Text) -> &'static str {
         Text::NetworkError => "接続できません",
         Text::ServerError => "サーバーのエラー",
         Text::ProtocolError => "応答を読めません",
+        Text::UpdateAvailable => "新しいバージョン {} があります...",
+        Text::UpdateNotice => "新しいバージョン {} があります（右クリックのメニューから）",
+        Text::UpdateTitle => "NORN の更新",
+        Text::WingetGuide => {
+            "winget で入れた NORN は、次のコマンドで更新できます。コマンドはクリップボードにコピーしました。\n\n{}"
+        }
+        Text::AutostartFailed => "Windows の起動時に起動する設定を変えられませんでした: {}",
     }
 }
 
@@ -253,6 +275,13 @@ fn en(key: Text) -> &'static str {
         Text::NetworkError => "Cannot connect",
         Text::ServerError => "Server error",
         Text::ProtocolError => "Unreadable response",
+        Text::UpdateAvailable => "New version {} available...",
+        Text::UpdateNotice => "New version {} available (see the right-click menu)",
+        Text::UpdateTitle => "Update NORN",
+        Text::WingetGuide => {
+            "NORN was installed with winget. Update it with this command, which has been copied to the clipboard:\n\n{}"
+        }
+        Text::AutostartFailed => "Could not change Start with Windows: {}",
     }
 }
 

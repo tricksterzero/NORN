@@ -1,48 +1,56 @@
-//! 右クリックのメニュー（今すぐ更新・設定...・終了）。
+//! 右クリックのメニュー（今すぐ更新・設定...・新しいバージョンの案内・終了）と、メッセージボックス。
 //!
-//! `TrackPopupMenu` の間は、呼んだスレッドのウィンドウプロシージャが再入する。そのため:
-//! - 同じウィンドウのモーダルを入れ子で開かない（開いている間は新しいメニューを断る）。
-//! - 開いている間に終了の要求が来たら、`EndMenu` でメニューだけ閉じて選択は使わず、
-//!   ウィンドウはメニューから戻った後に壊す（`ModalState::request_exit`）。
+//! `TrackPopupMenu` と `MessageBoxW` の間は、呼んだスレッドのウィンドウプロシージャが再入する。そのため:
+//! - 同じウィンドウのモーダルを入れ子で開かない（開いている間は新しいモーダルを断る）。
+//! - 開いている間に終了の要求が来たら、モーダルだけ閉じて選択は使わず、
+//!   ウィンドウはモーダルから戻った後に壊す（`ModalState::request_exit`）。
 
 use std::cell::Cell;
 
 use windows::Win32::Foundation::{HWND, LPARAM, POINT, WPARAM};
+use windows::Win32::System::Threading::GetCurrentThreadId;
 use windows::Win32::UI::WindowsAndMessaging::{
-    AppendMenuW, CreatePopupMenu, DestroyMenu, EndMenu, MF_SEPARATOR, MF_STRING, PostMessageW, SetForegroundWindow,
-    TPM_NONOTIFY, TPM_RETURNCMD, TPM_RIGHTBUTTON, TrackPopupMenu, WM_NULL,
+    AppendMenuW, CreatePopupMenu, DestroyMenu, EndMenu, EnumThreadWindows, GW_OWNER, GetClassNameW, GetWindow,
+    MB_ICONINFORMATION, MB_OK, MF_SEPARATOR, MF_STRING, MessageBoxW, PostMessageW, SetForegroundWindow, TPM_NONOTIFY,
+    TPM_RETURNCMD, TPM_RIGHTBUTTON, TrackPopupMenu, WM_CLOSE, WM_NULL,
 };
-use windows::core::PCWSTR;
+use windows::core::{BOOL, PCWSTR};
 
-use crate::lang::{Language, Text, text};
+use crate::lang::{Language, Text, fill, text};
 
 /// メニューで選ばれた操作。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Command {
     Refresh,
     Settings,
+    /// 新しいバージョンの案内。
+    Update,
     Exit,
 }
 
 const ID_REFRESH: u32 = 1;
 const ID_SETTINGS: u32 = 2;
 const ID_EXIT: u32 = 3;
+const ID_UPDATE: u32 = 4;
 
 /// `TrackPopupMenu` が返した項目の ID の操作。0（選ばずに閉じた）は `None`。
 fn command_of(id: i32) -> Option<Command> {
     match u32::try_from(id).ok()? {
         ID_REFRESH => Some(Command::Refresh),
         ID_SETTINGS => Some(Command::Settings),
+        ID_UPDATE => Some(Command::Update),
         ID_EXIT => Some(Command::Exit),
         _ => None,
     }
 }
 
-/// ウィンドウのモーダル（メニュー）の状態。ウィンドウのコンテキストに置き、共有参照で使う。
+/// ウィンドウのモーダル（メニュー・メッセージボックス）の状態。ウィンドウのコンテキストに置き、共有参照で使う。
 #[derive(Debug, Default)]
 pub struct ModalState {
     open: Cell<bool>,
     exit_pending: Cell<bool>,
+    /// 開いているメッセージボックスの持ち主（HWND の値。開いていなければ 0）。
+    message_owner: Cell<isize>,
 }
 
 impl ModalState {
@@ -55,7 +63,7 @@ impl ModalState {
         self.exit_pending.get()
     }
 
-    /// 終了の要求。メニューが開いていれば閉じて `true`（ウィンドウはメニューから戻った後に壊す）、
+    /// 終了の要求。モーダルが開いていれば閉じて `true`（ウィンドウはモーダルから戻った後に壊す）、
     /// 開いていなければ `false`（すぐ壊してよい）。
     pub fn request_exit(&self) -> bool {
         if !self.open.get() {
@@ -63,6 +71,10 @@ impl ModalState {
         }
         self.exit_pending.set(true);
         let _ = unsafe { EndMenu() };
+        let owner = self.message_owner.get();
+        if owner != 0 {
+            close_message_boxes(HWND(owner as *mut _));
+        }
         true
     }
 }
@@ -76,6 +88,35 @@ impl Drop for OpenGuard<'_> {
     }
 }
 
+/// このスレッドのメッセージボックス（クラス `#32770`）のうち、持ち主が `owner` のものに閉じる要求を投げる。
+fn close_message_boxes(owner: HWND) {
+    unsafe extern "system" fn each(window: HWND, owner: LPARAM) -> BOOL {
+        let mut class = [0u16; 16];
+        let length = unsafe { GetClassNameW(window, &mut class) } as usize;
+        let is_dialog = String::from_utf16_lossy(&class[..length.min(class.len())]) == "#32770";
+        let owned = unsafe { GetWindow(window, GW_OWNER) }.is_ok_and(|found| found.0 as isize == owner.0);
+        if is_dialog && owned {
+            let _ = unsafe { PostMessageW(Some(window), WM_CLOSE, WPARAM(0), LPARAM(0)) };
+        }
+        BOOL(1)
+    }
+    let _ = unsafe { EnumThreadWindows(GetCurrentThreadId(), Some(each), LPARAM(owner.0 as isize)) };
+}
+
+/// `owner` のメッセージボックス（OK だけ）を出し、閉じるまで待つ。モーダルを開いている間・終了の要求の後は出さない。
+pub fn message(owner: HWND, state: &ModalState, title: &str, body: &str) {
+    if state.open.get() || state.exit_pending.get() {
+        return;
+    }
+    state.open.set(true);
+    let _guard = OpenGuard(&state.open);
+    state.message_owner.set(owner.0 as isize);
+    let title: Vec<u16> = title.encode_utf16().chain(std::iter::once(0)).collect();
+    let body: Vec<u16> = body.encode_utf16().chain(std::iter::once(0)).collect();
+    unsafe { MessageBoxW(Some(owner), PCWSTR(body.as_ptr()), PCWSTR(title.as_ptr()), MB_OK | MB_ICONINFORMATION) };
+    state.message_owner.set(0);
+}
+
 /// 項目を足す。
 fn append(menu: windows::Win32::UI::WindowsAndMessaging::HMENU, id: u32, label: &str) {
     let wide: Vec<u16> = label.encode_utf16().chain(std::iter::once(0)).collect();
@@ -83,8 +124,15 @@ fn append(menu: windows::Win32::UI::WindowsAndMessaging::HMENU, id: u32, label: 
 }
 
 /// `owner`（表示していないトップレベルのウィンドウ）のメニューを、画面の `point` に出して選ばせる。
+/// `update` は新しいバージョンのタグ（あれば「設定...」の下に案内の項目を出す）。
 /// 選ばれた操作を返す。開いている間は新しく開かず `None`。終了の要求で閉じたときも `None`。
-pub fn track(owner: HWND, state: &ModalState, language: Language, point: POINT) -> Option<Command> {
+pub fn track(
+    owner: HWND,
+    state: &ModalState,
+    language: Language,
+    point: POINT,
+    update: Option<&str>,
+) -> Option<Command> {
     if state.open.get() || state.exit_pending.get() {
         return None;
     }
@@ -93,6 +141,10 @@ pub fn track(owner: HWND, state: &ModalState, language: Language, point: POINT) 
     let menu = unsafe { CreatePopupMenu() }.ok()?;
     append(menu, ID_REFRESH, text(language, Text::Refresh));
     append(menu, ID_SETTINGS, text(language, Text::Settings));
+    // 端に置かない（上下の端の項目は、キーの1回で選ばれる）。
+    if let Some(tag) = update {
+        append(menu, ID_UPDATE, &fill(text(language, Text::UpdateAvailable), tag));
+    }
     let _ = unsafe { AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null()) };
     append(menu, ID_EXIT, text(language, Text::Exit));
     // メニューの外をクリックしたときに閉じるように、持ち主を前に出す（クリックした直後なので許される）。
@@ -126,6 +178,7 @@ mod tests {
         assert_eq!(command_of(ID_REFRESH as i32), Some(Command::Refresh));
         assert_eq!(command_of(ID_EXIT as i32), Some(Command::Exit));
         assert_eq!(command_of(ID_SETTINGS as i32), Some(Command::Settings));
+        assert_eq!(command_of(ID_UPDATE as i32), Some(Command::Update));
         assert_eq!(command_of(-1), None);
     }
 
@@ -157,7 +210,7 @@ mod tests {
             let mut test = test.borrow_mut();
             let Some((state, owner, events)) = test.as_mut() else { return };
             events.push(format!("open={}", state.is_open()));
-            let nested = track(*owner, state, Language::En, POINT { x: 10, y: 10 });
+            let nested = track(*owner, state, Language::En, POINT { x: 10, y: 10 }, None);
             events.push(format!("nested={nested:?}"));
             events.push(format!("deferred={}", state.request_exit()));
         });
@@ -200,7 +253,7 @@ mod tests {
         TEST.with(|test| *test.borrow_mut() = Some((state, owner, Vec::new())));
         // メニューの間も処理されるよう、持ち主のウィンドウのタイマーにする。
         unsafe { SetTimer(Some(owner), 1, 300, Some(on_timer)) };
-        let picked = track(owner, state, Language::Ja, POINT { x: 10, y: 10 });
+        let picked = track(owner, state, Language::Ja, POINT { x: 10, y: 10 }, Some("v9.9.9"));
         let events = TEST.with(|test| test.borrow_mut().take().map(|(_, _, events)| events)).unwrap();
         let _ = unsafe { DestroyWindow(owner) };
         assert_eq!(picked, None);
@@ -208,6 +261,42 @@ mod tests {
         assert!(!state.is_open());
         assert!(state.exit_pending());
         // 終了の要求の後は、メニューを開かない。
-        assert_eq!(track(owner, state, Language::Ja, POINT { x: 10, y: 10 }), None);
+        assert_eq!(track(owner, state, Language::Ja, POINT { x: 10, y: 10 }, None), None);
+    }
+
+    thread_local! {
+        /// タイマーから使う、メッセージボックスのテストの状態と、タイマーの中で起きたこと。
+        static MESSAGE_TEST: RefCell<Option<(&'static ModalState, HWND, Vec<String>)>> = const { RefCell::new(None) };
+    }
+
+    /// メッセージボックスを開いている間に（タイマーで）、入れ子のメニューを試し、終了を要求する。
+    unsafe extern "system" fn on_message_timer(hwnd: HWND, _: u32, id: usize, _: u32) {
+        let _ = unsafe { KillTimer(Some(hwnd), id) };
+        MESSAGE_TEST.with(|test| {
+            let mut test = test.borrow_mut();
+            let Some((state, owner, events)) = test.as_mut() else { return };
+            events.push(format!("open={}", state.is_open()));
+            events.push(format!("nested={:?}", track(*owner, state, Language::En, POINT { x: 10, y: 10 }, None)));
+            events.push(format!("deferred={}", state.request_exit()));
+        });
+    }
+
+    #[test]
+    fn exit_request_closes_the_open_message_box() {
+        let _guard = lock_gui_resource_tests();
+        let state: &'static ModalState = Box::leak(Box::default());
+        let owner = owner_window();
+        MESSAGE_TEST.with(|test| *test.borrow_mut() = Some((state, owner, Vec::new())));
+        unsafe { SetTimer(Some(owner), 2, 300, Some(on_message_timer)) };
+        let started = std::time::Instant::now();
+        message(owner, state, "NORN test", "closes by itself");
+        let events = MESSAGE_TEST.with(|test| test.borrow_mut().take().map(|(_, _, events)| events)).unwrap();
+        let _ = unsafe { DestroyWindow(owner) };
+        assert!(started.elapsed() < std::time::Duration::from_secs(5), "{:?}", started.elapsed());
+        assert_eq!(events, vec!["open=true", "nested=None", "deferred=true"]);
+        assert!(!state.is_open());
+        assert!(state.exit_pending());
+        // 終了の要求の後は出さない（出せば、閉じるまでこのテストが戻らない）。
+        message(owner, state, "NORN test", "must not appear");
     }
 }

@@ -1,6 +1,6 @@
 //! 左クリックのポップアップ: サービスごとの使用率・リセット時刻と残り時間・モデル別の週間枠・取得時刻と状態。
 //!
-//! 中身（`sections`）、描画（`render`）、置く位置（`position`）は、ウィンドウを使わない関数にしてある。
+//! 中身（`sections` と案内の行）、描画（`render`）、置く位置（`position`）は、ウィンドウを使わない関数にしてある。
 //! ウィンドウは最前面のレイヤードウィンドウ。前面でなくなったときと Esc で、常駐のウィンドウへ閉じる要求を投げる
 //! （その場では壊さない）。常駐のウィンドウがそれを受けて `PopupWindow` を捨て、`Drop` がウィンドウを壊す。
 
@@ -65,6 +65,13 @@ pub struct Section {
     pub windows: Vec<WindowLine>,
     /// 取得できているときの、取得した日時。
     pub fetched: Option<String>,
+}
+
+/// ポップアップの中身: サービスのまとまりと、最後に出す案内の行（新しいバージョンなど）。
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct Contents {
+    pub sections: Vec<Section>,
+    pub notice: Option<String>,
 }
 
 /// 状態の文言。取得できていれば `None`。
@@ -216,7 +223,8 @@ struct Metrics {
     height: i32,
 }
 
-fn measure(sections: &[Section], dpi: u32, text: &mut dyn TextRaster) -> Metrics {
+fn measure(contents: &Contents, dpi: u32, text: &mut dyn TextRaster) -> Metrics {
+    let sections = &contents.sections;
     let s = |value| scale(value, dpi);
     let (title, body) = (font(TITLE_FONT, dpi), font(BODY_FONT, dpi));
     let (gap, bar_width, bar_height) = (s(COLUMN_GAP), s(BAR_WIDTH), s(BAR_HEIGHT));
@@ -244,6 +252,13 @@ fn measure(sections: &[Section], dpi: u32, text: &mut dyn TextRaster) -> Metrics
         if section.fetched.is_some() {
             content_height += line_gap + body_height;
         }
+    }
+    if let Some(notice) = &contents.notice {
+        content_width = content_width.max(text.measure(notice, body).0);
+        if !sections.is_empty() {
+            content_height += section_gap;
+        }
+        content_height += body_height;
     }
     let padding = s(PADDING);
     Metrics {
@@ -281,8 +296,9 @@ fn draw_text(
 }
 
 /// 中身を描く。角は丸め、外側は透明にする。
-pub fn render(sections: &[Section], dpi: u32, dark: bool, text: &mut dyn TextRaster) -> Pixmap {
-    let m = measure(sections, dpi, text);
+pub fn render(contents: &Contents, dpi: u32, dark: bool, text: &mut dyn TextRaster) -> Pixmap {
+    let m = measure(contents, dpi, text);
+    let sections = &contents.sections;
     let colors = palette(dark);
     let mut pixmap = Pixmap::new(m.width, m.height);
     let corner = scale(CORNER, dpi) as f32;
@@ -290,12 +306,15 @@ pub fn render(sections: &[Section], dpi: u32, dark: bool, text: &mut dyn TextRas
     pixmap.fill_round_rect(Rect { x: 1, y: 1, w: m.width - 2, h: m.height - 2 }, corner - 1.0, colors.background);
     let left = m.padding;
     let mut y = m.padding;
+    // まとまりの間に線を引く。
+    let separate = |pixmap: &mut Pixmap, y: i32| {
+        let line = Rect { x: left, y: y - m.section_gap / 2, w: m.width - 2 * left, h: 1 };
+        pixmap.fill_round_rect(line, 0.0, colors.border);
+    };
     for (index, section) in sections.iter().enumerate() {
         if index > 0 {
             y += m.section_gap;
-            // まとまりの間に線を引く。
-            let line = Rect { x: left, y: y - m.section_gap / 2, w: m.width - 2 * left, h: 1 };
-            pixmap.fill_round_rect(line, 0.0, colors.border);
+            separate(&mut pixmap, y);
         }
         let fade = if section.faded { FADE } else { 1.0 };
         let width = draw_text(&mut pixmap, text, section.title, m.title, (left, y, m.title_height), colors.text);
@@ -334,6 +353,13 @@ pub fn render(sections: &[Section], dpi: u32, dark: bool, text: &mut dyn TextRas
             draw_text(&mut pixmap, text, fetched, m.body, (left, y, m.body_height), colors.secondary);
             y += m.body_height;
         }
+    }
+    if let Some(notice) = &contents.notice {
+        if !sections.is_empty() {
+            y += m.section_gap;
+            separate(&mut pixmap, y);
+        }
+        draw_text(&mut pixmap, text, notice, m.body, (left, y, m.body_height), colors.text);
     }
     pixmap
 }
@@ -421,11 +447,11 @@ pub struct PopupWindow {
     bar: HWND,
     text: GdiText,
     /// 今の中身と置き場所（同じなら描き直さない）。
-    shown: (Vec<Section>, Placement),
+    shown: (Contents, Placement),
 }
 
 impl PopupWindow {
-    /// `sections` を描いて `placement` の場所に開き、前面にする。前面でなくなったとき・Esc で、`host` に `closed` の
+    /// `contents` を描いて `placement` の場所に開き、前面にする。前面でなくなったとき・Esc で、`host` に `closed` の
     /// メッセージ（`WPARAM` はポップアップの HWND）を1回だけ投げる。`bar` はクリックされたバー（覚えておくだけ）。
     pub fn open(
         instance: HINSTANCE,
@@ -433,10 +459,10 @@ impl PopupWindow {
         closed: u32,
         bar: HWND,
         placement: Placement,
-        sections: Vec<Section>,
+        contents: Contents,
     ) -> Result<PopupWindow, String> {
         let mut text = GdiText::new()?;
-        let pixmap = render(&sections, placement.dpi, placement.dark, &mut text);
+        let pixmap = render(&contents, placement.dpi, placement.dark, &mut text);
         let size = (pixmap.width(), pixmap.height());
         let (x, y) = position(placement.taskbar, placement.anchor, placement.work, size, scale(GAP, placement.dpi));
         // 置く場所に作る（後から動かすと、DPI の違うモニターへ動いたときに大きさが変わる）。
@@ -459,12 +485,12 @@ impl PopupWindow {
         .map_err(|e| format!("CreateWindowExW: {e}"))?;
         let shared = Rc::new(Shared { host, closed, requested: Cell::new(false) });
         unsafe { SetWindowLongPtrW(hwnd, GWLP_USERDATA, Rc::into_raw(shared) as isize) };
-        let popup = PopupWindow { hwnd, bar, text, shown: (sections, placement) };
+        let popup = PopupWindow { hwnd, bar, text, shown: (contents, placement) };
         bar::present(hwnd, &pixmap)?;
         let _ = unsafe { ShowWindow(hwnd, SW_SHOW) };
         // バーのクリックの直後なので、前面にできる。前面にならなければ、外のクリック・Esc では閉じない。
         if !unsafe { SetForegroundWindow(hwnd) }.as_bool() {
-            println!("{} popup: could not bring to the front", crate::time::local_clock());
+            crate::log::line("popup: could not bring to the front");
         }
         Ok(popup)
     }
@@ -478,17 +504,17 @@ impl PopupWindow {
     }
 
     /// 中身と置き場所が変わっていれば、描き直して置き直す（前面にはしない）。
-    pub fn update(&mut self, placement: Placement, sections: Vec<Section>) -> Result<(), String> {
-        if self.shown.0 == sections && self.shown.1 == placement {
+    pub fn update(&mut self, placement: Placement, contents: Contents) -> Result<(), String> {
+        if self.shown.0 == contents && self.shown.1 == placement {
             return Ok(());
         }
-        let pixmap = render(&sections, placement.dpi, placement.dark, &mut self.text);
+        let pixmap = render(&contents, placement.dpi, placement.dark, &mut self.text);
         let size = (pixmap.width(), pixmap.height());
         let (x, y) = position(placement.taskbar, placement.anchor, placement.work, size, scale(GAP, placement.dpi));
         bar::present(self.hwnd, &pixmap)?;
         unsafe { SetWindowPos(self.hwnd, Some(HWND_TOPMOST), x, y, size.0, size.1, SWP_NOACTIVATE) }
             .map_err(|e| format!("SetWindowPos: {e}"))?;
-        self.shown = (sections, placement);
+        self.shown = (contents, placement);
         Ok(())
     }
 }
@@ -706,7 +732,7 @@ mod tests {
     #[test]
     fn render_sizes_and_rounds_corners() {
         let all = [(ServiceId::Claude, fetched()), (ServiceId::Muse, ServiceState::default())];
-        let shown = sections(&all, &BarToggles::ALL, Language::En, now(), &japan);
+        let shown = Contents { sections: sections(&all, &BarToggles::ALL, Language::En, now(), &japan), notice: None };
         let pixmap = render(&shown, 96, true, &mut BlockText);
         // 幅: 余白 12 × 2 と、いちばん長い枠の行（名前 14 文字・バー 56・使用率 4 文字・リセット 31 文字、間 8 × 3）。
         let reset = "Resets Tue, Dec 22, 04:05 (in 2 d 19 h)".chars().count() as i32;
@@ -719,6 +745,15 @@ mod tests {
         // 200% では寸法が倍になる。
         let large = render(&shown, 192, true, &mut BlockText);
         assert_eq!(large.height(), 2 * 24 + 12 + 3 * (8 + 12) + (8 + 12) + 24 + 12);
+        // 案内の行は、間を空けて最後に足す。いちばん長ければ、その幅になる。
+        let notice = "x".repeat(200);
+        let with_notice = render(&Contents { notice: Some(notice), ..shown.clone() }, 96, true, &mut BlockText);
+        assert_eq!(with_notice.height(), pixmap.height() + 12 + 12);
+        assert_eq!(with_notice.width(), 24 + 200 * 6);
+        // まとまりが無ければ、間は空けない。
+        let only_notice =
+            render(&Contents { sections: Vec::new(), notice: Some("abc".into()) }, 96, true, &mut BlockText);
+        assert_eq!((only_notice.width(), only_notice.height()), (24 + 18, 24 + 12));
     }
 
     // 以下はウィンドウを作る（GUI のリソースのロックを取る）。
@@ -772,7 +807,10 @@ mod tests {
 
     fn open(host: HWND) -> PopupWindow {
         register_class(instance()).unwrap();
-        let shown = sections(&[(ServiceId::Claude, fetched())], &BarToggles::ALL, Language::Ja, now(), &japan);
+        let shown = Contents {
+            sections: sections(&[(ServiceId::Claude, fetched())], &BarToggles::ALL, Language::Ja, now(), &japan),
+            notice: None,
+        };
         PopupWindow::open(instance(), host, CLOSED, HWND(std::ptr::without_provenance_mut(0x1234)), placement(), shown)
             .unwrap()
     }
@@ -810,7 +848,10 @@ mod tests {
         for _ in 0..5 {
             let mut popup = open(host);
             let width = taskbar::window_rect(popup.hwnd()).unwrap().w;
-            let english = sections(&[(ServiceId::Claude, fetched())], &BarToggles::ALL, Language::En, now(), &japan);
+            let english = Contents {
+                sections: sections(&[(ServiceId::Claude, fetched())], &BarToggles::ALL, Language::En, now(), &japan),
+                notice: None,
+            };
             popup.update(placement(), english.clone()).unwrap();
             assert_ne!(taskbar::window_rect(popup.hwnd()).unwrap().w, width, "the English text has another width");
             popup.update(placement(), english).unwrap();

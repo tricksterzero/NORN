@@ -218,8 +218,8 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
         unsafe { SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0) };
         let shared = unsafe { Rc::from_raw(ptr) };
         shared.alive.set(false);
-        // エクスプローラーの再起動でも届く。追従を確かめられるように、コンソールに書く。
-        println!("{} bar window destroyed", crate::time::local_clock());
+        // エクスプローラーの再起動でも届く。追従を確かめられるように、ログに書く。
+        crate::log::line("bar window destroyed");
     }
     unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
 }

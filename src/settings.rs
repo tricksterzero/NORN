@@ -99,19 +99,23 @@ pub struct Form {
     /// 表示の言語の一覧（`LANGUAGE_CHOICES`）で選んだ位置。
     pub language: usize,
     pub check_updates: bool,
+    /// Windows の起動時に起動する（設定ファイルには持たない）。
+    pub autostart: bool,
 }
 
 /// `config` をダイアログに入れるときの値（`items` は `taskbar_items` で `config.taskbar` から作ったもの）。
-pub fn form_of(config: &Config, items: &[TaskbarItem]) -> Form {
+/// `autostart` は今の自動起動の登録の状態。
+pub fn form_of(config: &Config, items: &[TaskbarItem], autostart: bool) -> Form {
     Form {
         bars: config.bars,
         taskbar: items.iter().position(|item| item.choice == config.taskbar).unwrap_or(0),
         language: LANGUAGE_CHOICES.iter().position(|&setting| setting == config.language).unwrap_or(0),
         check_updates: config.check_updates,
+        autostart,
     }
 }
 
-/// ダイアログの値から作る設定。一覧の範囲の外の位置（何も選ばれていないなど）は、`base` の値のまま。
+/// ダイアログの値から作る設定（自動起動は含まない）。一覧の範囲の外の位置（何も選ばれていないなど）は、`base` の値のまま。
 pub fn config_of(base: &Config, form: &Form, items: &[TaskbarItem]) -> Config {
     Config {
         bars: form.bars,
@@ -121,8 +125,14 @@ pub fn config_of(base: &Config, form: &Form, items: &[TaskbarItem]) -> Config {
     }
 }
 
-/// OK で呼ぶ（保存と反映）。失敗したら、ダイアログに出す文を返す。
-pub type OnOk = Box<dyn Fn(Config) -> Result<(), String>>;
+/// OK で呼ぶ（保存と反映）。2つ目は自動起動の変更（開いたときから変えたときだけ `Some`）。
+/// 失敗したら、ダイアログに出す文を返す。
+pub type OnOk = Box<dyn Fn(Config, Option<bool>) -> Result<(), String>>;
+
+/// 自動起動の変更: 開いたときの状態 `initial` から変えたときだけ `Some(新しい状態)`。
+pub fn autostart_change(initial: bool, form: &Form) -> Option<bool> {
+    (form.autostart != initial).then_some(form.autostart)
+}
 /// 閉じるとき（常駐のウィンドウへ閉じる要求を投げる）。
 pub type OnClose = Box<dyn Fn()>;
 
@@ -138,6 +148,8 @@ struct Ctx {
     base: Config,
     items: Vec<TaskbarItem>,
     language: Language,
+    /// 開いたときの自動起動の登録の状態。
+    autostart: bool,
     on_ok: OnOk,
     on_close: OnClose,
     /// 閉じる要求を出した（二重に出さず、その後の OK も受けない）。
@@ -155,10 +167,12 @@ pub struct SettingsWindow {
 }
 
 impl SettingsWindow {
-    /// ダイアログを作り、`near`（画面の座標）のあるモニターの中央に出す。`base` は開いたときの設定で、
-    /// `connected` はつながっているモニター。OK で `on_ok` を呼び、閉じるときに `on_close` を呼ぶ。
+    /// ダイアログを作り、`near`（画面の座標）のあるモニターの中央に出す。`base` は開いたときの設定、
+    /// `autostart` は開いたときの自動起動の登録の状態で、`connected` はつながっているモニター。
+    /// OK で `on_ok` を呼び、閉じるときに `on_close` を呼ぶ。
     pub fn create(
         base: Config,
+        autostart: bool,
         connected: &[Monitor],
         language: Language,
         near: POINT,
@@ -166,7 +180,8 @@ impl SettingsWindow {
         on_close: OnClose,
     ) -> Result<SettingsWindow, String> {
         let items = taskbar_items(language, &base.taskbar, connected);
-        let raw = Box::into_raw(Box::new(Ctx { base, items, language, on_ok, on_close, closing: Cell::new(false) }));
+        let ctx = Ctx { base, items, language, autostart, on_ok, on_close, closing: Cell::new(false) };
+        let raw = Box::into_raw(Box::new(ctx));
         ATTACHED.with(|attached| attached.set(0));
         let instance = unsafe { GetModuleHandleW(PCWSTR::null()) }.map_err(|e| format!("GetModuleHandleW: {e}"))?;
         let created = unsafe {
@@ -332,7 +347,7 @@ fn load(dialog: HWND, ctx: &Ctx) {
     let title = wide(say(Text::SettingsTitle));
     let _ = unsafe { SetWindowTextW(dialog, PCWSTR(title.as_ptr())) };
     set_text(dialog, IDC_BARS_GROUP, say(Text::BarsGroup));
-    let form = form_of(&ctx.base, &ctx.items);
+    let form = form_of(&ctx.base, &ctx.items, ctx.autostart);
     for (service, name, label, five_hour, weekly) in BAR_ROWS {
         let toggles = form.bars.of(service);
         set_text(dialog, label, name);
@@ -346,6 +361,7 @@ fn load(dialog: HWND, ctx: &Ctx) {
     set_text(dialog, IDC_LANGUAGE_LABEL, say(Text::LanguageLabel));
     fill_combo(dialog, IDC_LANGUAGE, LANGUAGE_CHOICES.map(|setting| language_label(language, setting)), form.language);
     set_text(dialog, IDC_AUTOSTART, say(Text::Autostart));
+    set_check(dialog, IDC_AUTOSTART, form.autostart);
     set_text(dialog, IDC_CHECK_UPDATES, say(Text::CheckUpdates));
     set_check(dialog, IDC_CHECK_UPDATES, form.check_updates);
     set_text(dialog, ID_OK, say(Text::Ok));
@@ -363,6 +379,7 @@ fn read_form(dialog: HWND) -> Form {
         taskbar: combo_index(dialog, IDC_TASKBAR),
         language: combo_index(dialog, IDC_LANGUAGE),
         check_updates: get_check(dialog, IDC_CHECK_UPDATES),
+        autostart: get_check(dialog, IDC_AUTOSTART),
     }
 }
 
@@ -380,10 +397,11 @@ fn press_ok(dialog: HWND) {
     if ctx.closing.get() {
         return;
     }
-    let config = config_of(&ctx.base, &read_form(dialog), &ctx.items);
+    let form = read_form(dialog);
+    let config = config_of(&ctx.base, &form, &ctx.items);
     // `on_ok` はメッセージを処理しながら待たない（保存と反映だけ）。閉じる要求は投げるだけなので、ここで
     // ウィンドウは壊れない。
-    match (ctx.on_ok)(config) {
+    match (ctx.on_ok)(config, autostart_change(ctx.autostart, &form)) {
         Ok(()) => request_close(dialog),
         Err(message) => set_text(dialog, IDC_ERROR, &message),
     }
@@ -504,16 +522,28 @@ mod tests {
             check_updates: false,
         };
         let items = taskbar_items(Language::Ja, &config.taskbar, &[monitor("A", "x")]);
-        let form = form_of(&config, &items);
-        assert_eq!((form.taskbar, form.language), (3, 2));
+        let form = form_of(&config, &items, true);
+        assert_eq!((form.taskbar, form.language, form.autostart), (3, 2, true));
         assert_eq!(config_of(&Config::default(), &form, &items), config);
+    }
+
+    #[test]
+    fn autostart_changes_only_when_toggled() {
+        let items = taskbar_items(Language::Ja, &TaskbarChoice::Main, &[]);
+        for initial in [false, true] {
+            let form = form_of(&Config::default(), &items, initial);
+            assert_eq!(autostart_change(initial, &form), None);
+            let toggled = Form { autostart: !initial, ..form };
+            assert_eq!(autostart_change(initial, &toggled), Some(!initial));
+        }
     }
 
     #[test]
     fn out_of_range_choices_keep_the_base() {
         let base = Config { taskbar: TaskbarChoice::All, language: LanguageSetting::Ja, ..Config::default() };
         let items = taskbar_items(Language::Ja, &base.taskbar, &[]);
-        let form = Form { bars: BarToggles::ALL, taskbar: usize::MAX, language: 3, check_updates: true };
+        let form =
+            Form { bars: BarToggles::ALL, taskbar: usize::MAX, language: 3, check_updates: true, autostart: false };
         let config = config_of(&base, &form, &items);
         assert_eq!((config.taskbar, config.language), (TaskbarChoice::All, LanguageSetting::Ja));
     }
@@ -530,9 +560,12 @@ mod tests {
     }
 
     /// テストで開いたダイアログと、OK・閉じる要求で受け取ったもの。
+    /// OK で渡された設定と自動起動の変更。
+    type Saved = Rc<RefCell<Vec<(Config, Option<bool>)>>>;
+
     struct Opened {
         window: Option<SettingsWindow>,
-        saved: Rc<RefCell<Vec<Config>>>,
+        saved: Saved,
         closes: Rc<Cell<u32>>,
     }
 
@@ -553,11 +586,12 @@ mod tests {
         let (saved_by_ok, counted) = (Rc::clone(&saved), Rc::clone(&closes));
         let window = SettingsWindow::create(
             base,
+            false,
             &[monitor(r"\\?\DISPLAY#TEST#1", r"\\.\DISPLAY9")],
             language,
             POINT { x: 10, y: 10 },
-            Box::new(move |config| {
-                saved_by_ok.borrow_mut().push(config);
+            Box::new(move |config, autostart| {
+                saved_by_ok.borrow_mut().push((config, autostart));
                 result.clone()
             }),
             Box::new(move || counted.set(counted.get() + 1)),
@@ -574,6 +608,7 @@ mod tests {
         let dialog = opened.dialog();
         set_check(dialog, IDC_CODEX_WEEKLY, false);
         set_check(dialog, IDC_CHECK_UPDATES, false);
+        set_check(dialog, IDC_AUTOSTART, true);
         let taskbar = item(dialog, IDC_TASKBAR).unwrap();
         unsafe { SendMessageW(taskbar, CB_SETCURSEL, Some(WPARAM(2)), None) };
         let language = item(dialog, IDC_LANGUAGE).unwrap();
@@ -588,7 +623,7 @@ mod tests {
             language: LanguageSetting::En,
             check_updates: false,
         };
-        assert_eq!(saved[0], expected);
+        assert_eq!(saved[0], (expected, Some(true)));
         assert_eq!(opened.closes.get(), 1);
     }
 
