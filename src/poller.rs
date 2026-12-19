@@ -18,6 +18,9 @@ pub trait Source: Send {
 /// 取得のスレッドに渡す、サービスと取得元の並び（この順に判定・取得する）。
 pub type Sources = Vec<(ServiceId, Box<dyn Source>)>;
 
+/// 取得のスレッドと UI のスレッドが共有する、サービスごとの状態（`Sources` と同じ順）。
+type Shared = Arc<Mutex<Vec<(ServiceId, ServiceState)>>>;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ServiceId {
     Claude,
@@ -55,13 +58,13 @@ enum Request {
 }
 
 pub struct Poller {
-    shared: Arc<Mutex<Vec<(ServiceId, ServiceState)>>>,
+    shared: Shared,
     requests: mpsc::Sender<Request>,
 }
 
 impl Poller {
     /// 取得のスレッドを始める。`sources` の順に判定・取得する。
-    pub fn start(sources: Vec<(ServiceId, Box<dyn Source>)>, env: Environment) -> Poller {
+    pub fn start(sources: Sources, env: Environment) -> Poller {
         let shared = Arc::new(Mutex::new(sources.iter().map(|(id, _)| (*id, ServiceState::default())).collect()));
         let (requests, received) = mpsc::channel();
         let thread_shared = Arc::clone(&shared);
@@ -93,12 +96,7 @@ fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
 }
 
-fn run(
-    mut sources: Vec<(ServiceId, Box<dyn Source>)>,
-    env: Environment,
-    shared: Arc<Mutex<Vec<(ServiceId, ServiceState)>>>,
-    received: mpsc::Receiver<Request>,
-) {
+fn run(mut sources: Sources, env: Environment, shared: Shared, received: mpsc::Receiver<Request>) {
     // 今すぐ取得する巡か（`Request::Refresh` を受けた次の巡）。
     let mut refresh = false;
     loop {
