@@ -366,7 +366,13 @@ fn load(dialog: HWND, ctx: &Ctx) {
     set_check(dialog, IDC_CHECK_UPDATES, form.check_updates);
     set_text(dialog, ID_OK, say(Text::Ok));
     set_text(dialog, ID_CANCEL, say(Text::Cancel));
+    set_text(dialog, IDC_VERSION, &version_label());
     fit_lists(dialog);
+}
+
+/// ダイアログの左下に出すバージョン（言語で変えない）。
+fn version_label() -> String {
+    format!("NORN {}", crate::update::CURRENT)
 }
 
 /// コントロールの値を読む。
@@ -678,7 +684,8 @@ mod tests {
             IDC_AUTOSTART,
             IDC_CHECK_UPDATES,
         ];
-        let labels = [IDC_CLAUDE_LABEL, IDC_CODEX_LABEL, IDC_MUSE_LABEL, IDC_TASKBAR_LABEL, IDC_LANGUAGE_LABEL];
+        let labels =
+            [IDC_CLAUDE_LABEL, IDC_CODEX_LABEL, IDC_MUSE_LABEL, IDC_TASKBAR_LABEL, IDC_LANGUAGE_LABEL, IDC_VERSION];
         for language in [Language::Ja, Language::En] {
             let opened = open(Config::default(), language, Ok(()));
             let dialog = opened.dialog();
@@ -715,6 +722,7 @@ mod tests {
             let group = item(dialog, IDC_BARS_GROUP).unwrap();
             let title = read(group);
             assert!(text_width(group, &title) <= width(group), "{language:?}: {title}");
+            assert_eq!(read(item(dialog, IDC_VERSION).unwrap()), format!("NORN {}", env!("CARGO_PKG_VERSION")));
         }
     }
 }
