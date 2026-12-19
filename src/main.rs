@@ -17,6 +17,7 @@ mod http;
 mod idle;
 mod lang;
 mod layout;
+mod menu;
 mod mock;
 mod muse;
 mod placement;
@@ -100,11 +101,13 @@ fn fetch_once(services: &[ServiceId]) -> Result<(), String> {
 
 /// 設定ファイルを読み、読んだ場所・読めなかったところ・使う言語をコンソールへ書く。
 /// 設定フォルダが決まらなければ、既定値を使う。
-fn load_config(dir: Option<PathBuf>) -> config::Config {
+fn load_config(dir: Option<PathBuf>) -> (config::Config, lang::Language) {
     let clock = time::local_clock();
     let Some(path) = dir.or_else(config::default_dir).map(|dir| dir.join(config::FILE_NAME)) else {
         println!("{clock} config: APPDATA is not set; using the defaults");
-        return config::Config::default();
+        let config = config::Config::default();
+        let language = config.language.resolve(lang::ui_language());
+        return (config, language);
     };
     let (config, warnings) = config::load(&path);
     println!("{clock} config: {}", path.display());
@@ -113,11 +116,11 @@ fn load_config(dir: Option<PathBuf>) -> config::Config {
     }
     let language = config.language.resolve(lang::ui_language());
     println!("{clock} language: {language:?} ({})", config.language.as_str());
-    config
+    (config, language)
 }
 
 fn run(options: &RunOptions) -> Result<(), String> {
-    let config = load_config(options.config_dir.clone());
+    let (config, language) = load_config(options.config_dir.clone());
     // 起動の引数で選んだタスクバーは、設定より優先する。
     let taskbar = options.taskbar.clone().unwrap_or(config.taskbar);
     host::run(
@@ -126,6 +129,7 @@ fn run(options: &RunOptions) -> Result<(), String> {
         options.mock_interval_secs,
         taskbar,
         config.bars,
+        language,
     )
 }
 

@@ -7,20 +7,24 @@
 //! 時計などの位置の読み取りのスレッドも、読み終えると `WM_NORN_TRAY` を投げるだけにする。
 //! タスクバーの大きさ・向き・ほかのアプリの子ウィンドウ・DPI・明暗の変化は通知が来ないものがあるので、
 //! 2 秒ごとに見直し、変わったときだけ描き直す。エクスプローラーの再起動は `TaskbarCreated` で知る。
+//! バーの右クリックで、このウィンドウがメニューを出す。メニューの間に届いた閉じる要求（`WM_CLOSE`・
+//! `--exit-after` のタイマー）は、メニューを閉じてから、メニューを出した処理が戻った後にウィンドウを壊す。
 
 use std::cell::RefCell;
 
-use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
+use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, WPARAM};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GWLP_USERDATA, GetMessageW, GetWindowLongPtrW,
     MSG, PostMessageW, PostQuitMessage, RegisterClassExW, RegisterWindowMessageW, SetTimer, SetWindowLongPtrW,
-    TranslateMessage, WM_APP, WM_DESTROY, WM_NCDESTROY, WM_TIMER, WNDCLASSEXW, WS_EX_TOOLWINDOW, WS_POPUP,
+    TranslateMessage, WM_APP, WM_CLOSE, WM_DESTROY, WM_NCDESTROY, WM_TIMER, WNDCLASSEXW, WS_EX_TOOLWINDOW, WS_POPUP,
 };
 use windows::core::{PCWSTR, w};
 
 use crate::config::{BarToggles, TaskbarChoice};
 use crate::display::Display;
+use crate::lang::Language;
+use crate::menu::{self, Command, ModalState};
 use crate::poller::{self, Environment, Poller, Sources};
 use crate::{idle, report, time};
 
@@ -28,6 +32,8 @@ use crate::{idle, report, time};
 pub const WM_NORN_STATE: u32 = WM_APP + 1;
 /// 時計などの位置を読み終えた（読み取りのスレッドから投げる）。
 const WM_NORN_TRAY: u32 = WM_APP + 2;
+/// バーが右クリックされた（バーのウィンドウから投げる。`LPARAM` は画面の座標）。
+const WM_NORN_MENU: u32 = WM_APP + 3;
 /// `--exit-after` のタイマー。
 const TIMER_EXIT: usize = 1;
 /// タスクバーの様子（大きさ・向き・ほかのアプリの子ウィンドウ・DPI・明暗）を見直すタイマー。
@@ -45,6 +51,10 @@ struct HostContext {
     last_shown: RefCell<String>,
     /// エクスプローラーがタスクバーを作り直したときに送るメッセージ（`RegisterWindowMessageW` の値）。
     taskbar_created: u32,
+    /// メニューの文言の言語。
+    language: Language,
+    /// 右クリックのメニューの状態。
+    modal: ModalState,
 }
 
 /// `text` が `last` と違えば、コンソールへ書いて覚える。
@@ -92,6 +102,42 @@ impl HostContext {
         }
         self.follow();
     }
+
+    /// 右クリックのメニューを `point` に出し、選ばれた操作をする。
+    fn show_menu(&self, hwnd: HWND, point: POINT) {
+        let command = menu::track(hwnd, &self.modal, self.language, point);
+        if self.modal.exit_pending() {
+            // メニューの間に閉じる要求が来た。メニューは閉じたので、改めて閉じる。
+            post_close(hwnd);
+            return;
+        }
+        match command {
+            Some(Command::Refresh) => {
+                println!("{} refresh requested", time::local_clock());
+                self.poller.refresh();
+            }
+            Some(Command::Exit) => post_close(hwnd),
+            None => {}
+        }
+    }
+}
+
+/// 閉じる要求を投げる（メニューを出した処理が戻ってから届く）。
+fn post_close(hwnd: HWND) {
+    let _ = unsafe { PostMessageW(Some(hwnd), WM_CLOSE, WPARAM(0), LPARAM(0)) };
+}
+
+/// 閉じる要求。メニューを開いていれば、メニューだけ閉じる（壊すのはメニューから戻った後）。
+fn close(hwnd: HWND) {
+    if context(hwnd).is_some_and(|context| context.modal.request_exit()) {
+        return;
+    }
+    let _ = unsafe { DestroyWindow(hwnd) };
+}
+
+/// `WM_CONTEXTMENU` の `LPARAM`（下位・上位の 16 ビットに、符号つきの画面の座標）を読む。
+fn point_of(lparam: LPARAM) -> POINT {
+    POINT { x: i32::from(lparam.0 as u16 as i16), y: i32::from((lparam.0 >> 16) as u16 as i16) }
 }
 
 /// `exit_after_secs` 秒後のタイマーのミリ秒（`SetTimer` は上限を超える値を上限に丸める）。
@@ -101,13 +147,14 @@ fn exit_timer_ms(exit_after_secs: u32) -> u32 {
 
 /// 隠したウィンドウを作って取得を始め、ウィンドウが壊れるまでメッセージを回す。
 /// `fixed_interval_secs` は決まった取得の間隔（秒。模擬の取得で間隔を縮めるとき）。`None` なら操作の様子から決める。
-/// `taskbar` に表示し、`bars_shown` で表示するバーを選ぶ。
+/// `taskbar` に表示し、`bars_shown` で表示するバーを選ぶ。メニューは `language` で出す。
 pub fn run(
     sources: Sources,
     exit_after_secs: Option<u32>,
     fixed_interval_secs: Option<u32>,
     taskbar: TaskbarChoice,
     bars_shown: BarToggles,
+    language: Language,
 ) -> Result<(), String> {
     let instance = unsafe { GetModuleHandleW(PCWSTR::null()) }.map_err(|e| format!("GetModuleHandleW: {e}"))?;
     let class = WNDCLASSEXW {
@@ -145,7 +192,14 @@ pub fn run(
         // ウィンドウが壊れた後は失敗するだけなので、結果は見ない。
         let _ = unsafe { PostMessageW(Some(HWND(target as _)), msg, WPARAM(0), LPARAM(0)) };
     };
-    let display = match Display::new(instance.into(), taskbar, bars_shown, Box::new(move || post(WM_NORN_TRAY))) {
+    let display = match Display::new(
+        instance.into(),
+        hwnd,
+        WM_NORN_MENU,
+        taskbar,
+        bars_shown,
+        Box::new(move || post(WM_NORN_TRAY)),
+    ) {
         Ok(display) => display,
         Err(message) => {
             let _ = unsafe { DestroyWindow(hwnd) };
@@ -168,6 +222,8 @@ pub fn run(
         last_report: RefCell::new(String::new()),
         last_shown: RefCell::new(String::new()),
         taskbar_created: unsafe { RegisterWindowMessageW(w!("TaskbarCreated")) },
+        language,
+        modal: ModalState::default(),
     }));
     unsafe { SetWindowLongPtrW(hwnd, GWLP_USERDATA, raw_context as isize) };
     // 取得を待たずに、未取得の状態で一度置く。
@@ -218,11 +274,26 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
             }
             LRESULT(0)
         }
+        WM_NORN_MENU => {
+            if let Some(context) = context(hwnd) {
+                context.show_menu(hwnd, point_of(lparam));
+            }
+            LRESULT(0)
+        }
+        // 既定の処理は `DestroyWindow` を呼ぶので、メニューの間に壊さないよう自分で扱う。
+        WM_CLOSE => {
+            close(hwnd);
+            LRESULT(0)
+        }
         WM_TIMER if wparam.0 == TIMER_EXIT => {
-            let _ = unsafe { DestroyWindow(hwnd) };
+            close(hwnd);
             LRESULT(0)
         }
         WM_DESTROY => {
+            debug_assert!(
+                !context(hwnd).is_some_and(|context| context.modal.is_open()),
+                "destroyed while the menu is open"
+            );
             unsafe { PostQuitMessage(0) };
             LRESULT(0)
         }
@@ -248,6 +319,14 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn context_menu_point_is_signed() {
+        let lparam = |x: i16, y: i16| LPARAM(((y as u16 as isize) << 16) | x as u16 as isize);
+        assert_eq!(point_of(lparam(10, 1080)), POINT { x: 10, y: 1080 });
+        // 主モニターより左・上のモニターでは負の座標になる。
+        assert_eq!(point_of(lparam(-1920, -5)), POINT { x: -1920, y: -5 });
+    }
 
     #[test]
     fn exit_timer_saturates() {

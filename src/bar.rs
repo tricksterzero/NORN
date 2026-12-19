@@ -3,6 +3,7 @@
 //! 位置は `SetWindowPos`（親のクライアント座標）で決め、中身は位置を渡さない `UpdateLayeredWindow` で描く。
 //! 親はエクスプローラーのウィンドウなので、エクスプローラーが落ちると親と一緒に外から壊される。
 //! そのため壊れたかどうかは、このウィンドウ自身の `WM_NCDESTROY` で知る（HWND は使い回されうるので `IsWindow` に頼らない）。
+//! 右クリックは、メニューを出す常駐のウィンドウへ投げるだけにする（親のタスクバーへは流さない）。
 
 use std::cell::Cell;
 use std::rc::Rc;
@@ -13,9 +14,10 @@ use windows::Win32::Graphics::Gdi::{
     CreateDIBSection, DIB_RGB_COLORS, DeleteDC, DeleteObject, SelectObject,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, DefWindowProcW, DestroyWindow, GWLP_USERDATA, GetWindowLongPtrW, HWND_TOP, RegisterClassExW,
-    SW_HIDE, SWP_NOACTIVATE, SWP_SHOWWINDOW, SetWindowLongPtrW, SetWindowPos, ShowWindow, ULW_ALPHA,
-    UpdateLayeredWindow, WM_NCDESTROY, WNDCLASSEXW, WS_CHILD, WS_CLIPSIBLINGS, WS_EX_LAYERED, WS_EX_NOACTIVATE,
+    CreateWindowExW, DefWindowProcW, DestroyWindow, GWLP_USERDATA, GetWindowLongPtrW, HWND_TOP, PostMessageW,
+    RegisterClassExW, SW_HIDE, SWP_NOACTIVATE, SWP_SHOWWINDOW, SetWindowLongPtrW, SetWindowPos, ShowWindow, ULW_ALPHA,
+    UpdateLayeredWindow, WM_CONTEXTMENU, WM_NCDESTROY, WNDCLASSEXW, WS_CHILD, WS_CLIPSIBLINGS, WS_EX_LAYERED,
+    WS_EX_NOACTIVATE,
 };
 use windows::core::{PCWSTR, w};
 
@@ -39,17 +41,26 @@ pub fn register_class(instance: HINSTANCE) -> Result<(), String> {
     Ok(())
 }
 
+/// バーのウィンドウと、そのウィンドウプロシージャが共有するもの（`GWLP_USERDATA` に1つ置く）。
+struct Shared {
+    /// ウィンドウがまだ壊れていないか。`WM_NCDESTROY` で false にする。
+    alive: Cell<bool>,
+    /// 右クリックを知らせる常駐のウィンドウと、そのメッセージ。
+    host: HWND,
+    context_menu: u32,
+}
+
 /// タスクバーの子のレイヤードウィンドウ。作ったスレッドで使い、壊す。
 pub struct BarWindow {
     hwnd: HWND,
     parent: HWND,
-    /// ウィンドウがまだ壊れていないか。`WM_NCDESTROY` で false にする。
-    alive: Rc<Cell<bool>>,
+    shared: Rc<Shared>,
 }
 
 impl BarWindow {
-    /// `parent`（タスクバー）の子として、見えない状態で作る。
-    pub fn create(instance: HINSTANCE, parent: HWND) -> Result<BarWindow, String> {
+    /// `parent`（タスクバー）の子として、見えない状態で作る。右クリックされたら、`host` に
+    /// `context_menu` のメッセージを投げる（`LPARAM` は `WM_CONTEXTMENU` と同じ画面の座標）。
+    pub fn create(instance: HINSTANCE, parent: HWND, host: HWND, context_menu: u32) -> Result<BarWindow, String> {
         let hwnd = unsafe {
             CreateWindowExW(
                 WS_EX_LAYERED | WS_EX_NOACTIVATE,
@@ -67,10 +78,10 @@ impl BarWindow {
             )
         }
         .map_err(|e| format!("CreateWindowExW: {e}"))?;
-        let alive = Rc::new(Cell::new(true));
+        let shared = Rc::new(Shared { alive: Cell::new(true), host, context_menu });
         // `WM_NCDESTROY` で取り戻す参照を1つ渡す。
-        unsafe { SetWindowLongPtrW(hwnd, GWLP_USERDATA, Rc::into_raw(Rc::clone(&alive)) as isize) };
-        Ok(BarWindow { hwnd, parent, alive })
+        unsafe { SetWindowLongPtrW(hwnd, GWLP_USERDATA, Rc::into_raw(Rc::clone(&shared)) as isize) };
+        Ok(BarWindow { hwnd, parent, shared })
     }
 
     pub fn parent(&self) -> HWND {
@@ -78,7 +89,7 @@ impl BarWindow {
     }
 
     pub fn is_alive(&self) -> bool {
-        self.alive.get()
+        self.shared.alive.get()
     }
 
     /// 中身を `pixmap` にして、`rect`（親のクライアント座標。大きさは `pixmap` と同じ）に置いて見せる。
@@ -173,15 +184,20 @@ fn present(hwnd: HWND, pixmap: &Pixmap) -> Result<(), String> {
 }
 
 unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
-    if msg == WM_NCDESTROY {
-        let ptr = unsafe { GetWindowLongPtrW(hwnd, GWLP_USERDATA) } as *const Cell<bool>;
-        if !ptr.is_null() {
-            unsafe { SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0) };
-            let alive = unsafe { Rc::from_raw(ptr) };
-            alive.set(false);
-            // エクスプローラーの再起動でも届く。追従を確かめられるように、コンソールに書く。
-            println!("{} bar window destroyed", crate::time::local_clock());
+    let ptr = unsafe { GetWindowLongPtrW(hwnd, GWLP_USERDATA) } as *const Shared;
+    if msg == WM_CONTEXTMENU {
+        // 既定の処理に流すと親（タスクバー）へ送られ、タスクバーのメニューが出る。
+        if let Some(shared) = unsafe { ptr.as_ref() } {
+            let _ = unsafe { PostMessageW(Some(shared.host), shared.context_menu, WPARAM(0), lparam) };
         }
+        return LRESULT(0);
+    }
+    if msg == WM_NCDESTROY && !ptr.is_null() {
+        unsafe { SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0) };
+        let shared = unsafe { Rc::from_raw(ptr) };
+        shared.alive.set(false);
+        // エクスプローラーの再起動でも届く。追従を確かめられるように、コンソールに書く。
+        println!("{} bar window destroyed", crate::time::local_clock());
     }
     unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
 }

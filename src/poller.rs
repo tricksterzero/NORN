@@ -47,19 +47,32 @@ pub fn tick_for(fixed_interval_secs: Option<i64>) -> Duration {
     }
 }
 
+/// 取得のスレッドへの依頼。
+enum Request {
+    /// 取得の間隔によらず、今すぐ取得する（429 の待ちは守る）。
+    Refresh,
+    Stop,
+}
+
 pub struct Poller {
     shared: Arc<Mutex<Vec<(ServiceId, ServiceState)>>>,
-    stop: mpsc::Sender<()>,
+    requests: mpsc::Sender<Request>,
 }
 
 impl Poller {
     /// 取得のスレッドを始める。`sources` の順に判定・取得する。
     pub fn start(sources: Vec<(ServiceId, Box<dyn Source>)>, env: Environment) -> Poller {
         let shared = Arc::new(Mutex::new(sources.iter().map(|(id, _)| (*id, ServiceState::default())).collect()));
-        let (stop, stopped) = mpsc::channel();
+        let (requests, received) = mpsc::channel();
         let thread_shared = Arc::clone(&shared);
-        thread::spawn(move || run(sources, env, thread_shared, stopped));
-        Poller { shared, stop }
+        thread::spawn(move || run(sources, env, thread_shared, received));
+        Poller { shared, requests }
+    }
+
+    /// 取得の間隔によらず、全てのサービスを今すぐ取得するよう頼む（待たない）。429 の待ちの間のサービスは取得しない。
+    /// 取得の途中なら、その巡が終わってから取得する。
+    pub fn refresh(&self) {
+        let _ = self.requests.send(Request::Refresh);
     }
 
     /// 今の状態のコピー。
@@ -71,7 +84,7 @@ impl Poller {
 impl Drop for Poller {
     /// 止める依頼だけを送り、取得の途中なら終わりを待たない（スレッドは取得を終えてから止まる）。
     fn drop(&mut self) {
-        let _ = self.stop.send(());
+        let _ = self.requests.send(Request::Stop);
     }
 }
 
@@ -84,13 +97,20 @@ fn run(
     mut sources: Vec<(ServiceId, Box<dyn Source>)>,
     env: Environment,
     shared: Arc<Mutex<Vec<(ServiceId, ServiceState)>>>,
-    stopped: mpsc::Receiver<()>,
+    received: mpsc::Receiver<Request>,
 ) {
+    // 今すぐ取得する巡か（`Request::Refresh` を受けた次の巡）。
+    let mut refresh = false;
     loop {
+        let this_pass_refreshes = std::mem::take(&mut refresh);
         for (index, (_, source)) in sources.iter_mut().enumerate() {
             let now = (env.clock)();
             let current = lock(&shared)[index].1.clone();
-            let interval = env.fixed_interval_secs.unwrap_or_else(|| (env.activity)().interval_secs());
+            let interval = if this_pass_refreshes {
+                0
+            } else {
+                env.fixed_interval_secs.unwrap_or_else(|| (env.activity)().interval_secs())
+            };
             if !current.is_due(now, interval) {
                 continue;
             }
@@ -99,13 +119,19 @@ fn run(
             let next = current.apply(now, outcome);
             lock(&shared)[index].1 = next;
             (env.on_change)();
-            if stopped.try_recv() != Err(mpsc::TryRecvError::Empty) {
-                return;
+            match received.try_recv() {
+                Ok(Request::Refresh) => refresh = true,
+                Err(mpsc::TryRecvError::Empty) => {}
+                Ok(Request::Stop) | Err(mpsc::TryRecvError::Disconnected) => return,
             }
         }
-        match stopped.recv_timeout(env.tick) {
+        if refresh {
+            continue;
+        }
+        match received.recv_timeout(env.tick) {
+            Ok(Request::Refresh) => refresh = true,
             Err(mpsc::RecvTimeoutError::Timeout) => {}
-            _ => return,
+            Ok(Request::Stop) | Err(mpsc::RecvTimeoutError::Disconnected) => return,
         }
     }
 }
@@ -216,6 +242,53 @@ mod tests {
         release.send(()).unwrap();
         changed.recv_timeout(Duration::from_secs(5)).unwrap();
         assert_eq!(poller.snapshot()[0].1.status, Status::Ok);
+    }
+
+    /// 毎回同じ結果を返す。
+    struct Fixed {
+        calls: Arc<Mutex<Vec<i64>>>,
+        outcome: Outcome,
+    }
+
+    impl Source for Fixed {
+        fn fetch(&mut self, now: i64) -> Outcome {
+            lock(&self.calls).push(now);
+            self.outcome.clone()
+        }
+    }
+
+    #[test]
+    fn refresh_fetches_before_the_interval_but_waits_for_rate_limits() {
+        let clock = Arc::new(AtomicI64::new(1000));
+        let fetched = Arc::new(Mutex::new(Vec::new()));
+        let limited = Arc::new(Mutex::new(Vec::new()));
+        let (changes, changed) = mpsc::channel();
+        let poller = Poller::start(
+            vec![
+                (ServiceId::Claude, Box::new(Counting { calls: fetched.clone(), hold: None })),
+                (
+                    ServiceId::Codex,
+                    Box::new(Fixed { calls: limited.clone(), outcome: Outcome::RateLimited { retry_after: Some(60) } }),
+                ),
+            ],
+            env(clock.clone(), changes),
+        );
+        for _ in 0..2 {
+            changed.recv_timeout(Duration::from_secs(5)).unwrap();
+        }
+        clock.store(1001, Ordering::SeqCst);
+        poller.refresh();
+        changed.recv_timeout(Duration::from_secs(5)).unwrap();
+        thread::sleep(Duration::from_millis(100));
+        assert_eq!(*lock(&fetched), vec![1000, 1001]);
+        assert_eq!(*lock(&limited), vec![1000]);
+        // 待ちが明けた後の今すぐ取得では、取得する。
+        clock.store(1060, Ordering::SeqCst);
+        poller.refresh();
+        for _ in 0..2 {
+            changed.recv_timeout(Duration::from_secs(5)).unwrap();
+        }
+        assert_eq!(*lock(&limited), vec![1000, 1060]);
     }
 
     #[test]
