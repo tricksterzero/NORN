@@ -113,7 +113,7 @@ NORN fetches the usage every 5 minutes. While there is no keyboard or mouse inpu
 
 ## Settings
 
-Open the dialog with "Settings..." in the right-click menu. Pressing "OK" saves the settings and applies them right away. The NORN version (for example, `NORN v0.1.0`) is shown at the bottom left of the dialog. You can also check the version on the "Details" tab of the `NORN.exe` properties.
+Open the dialog with "Settings..." in the right-click menu. Pressing "OK" saves the settings and applies them right away. The NORN version (for example, `NORN v1.0.0`) is shown at the bottom left of the dialog. You can also check the version on the "Details" tab of the `NORN.exe` properties.
 
 ![The settings dialog](screenshots/settings-en.png)
 
