@@ -372,7 +372,7 @@ fn load(dialog: HWND, ctx: &Ctx) {
 
 /// ダイアログの左下に出すバージョン（言語で変えない）。
 fn version_label() -> String {
-    format!("NORN {}", crate::update::CURRENT)
+    format!("NORN v{}", crate::update::CURRENT)
 }
 
 /// コントロールの値を読む。
@@ -722,7 +722,7 @@ mod tests {
             let group = item(dialog, IDC_BARS_GROUP).unwrap();
             let title = read(group);
             assert!(text_width(group, &title) <= width(group), "{language:?}: {title}");
-            assert_eq!(read(item(dialog, IDC_VERSION).unwrap()), format!("NORN {}", env!("CARGO_PKG_VERSION")));
+            assert_eq!(read(item(dialog, IDC_VERSION).unwrap()), format!("NORN v{}", env!("CARGO_PKG_VERSION")));
         }
     }
 }
