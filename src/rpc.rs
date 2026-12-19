@@ -24,9 +24,10 @@ impl From<RpcError> for Failure {
         match error {
             RpcError::Timeout(detail) => Failure::new(FailureKind::Network, detail),
             RpcError::Closed(detail) => Failure::new(FailureKind::Server, detail),
-            RpcError::Remote { code, message } => {
-                Failure::new(FailureKind::Server, format!("{message} (code {code:?})"))
+            RpcError::Remote { code: Some(code), message } => {
+                Failure::new(FailureKind::Server, format!("{message} (code {code})"))
             }
+            RpcError::Remote { code: None, message } => Failure::new(FailureKind::Server, message),
         }
     }
 }
@@ -190,7 +191,9 @@ mod tests {
         assert_eq!(Failure::from(RpcError::Timeout("t".into())).kind, FailureKind::Network);
         assert_eq!(Failure::from(RpcError::Closed("c".into())).kind, FailureKind::Server);
         let remote = Failure::from(RpcError::Remote { code: Some(-1), message: "bad".into() });
-        assert_eq!((remote.kind, remote.detail.as_str()), (FailureKind::Server, "bad (code Some(-1))"));
+        assert_eq!((remote.kind, remote.detail.as_str()), (FailureKind::Server, "bad (code -1)"));
+        let remote = Failure::from(RpcError::Remote { code: None, message: "bad".into() });
+        assert_eq!((remote.kind, remote.detail.as_str()), (FailureKind::Server, "bad"));
     }
 
     #[test]
