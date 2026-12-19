@@ -268,7 +268,9 @@ fn popups(dir: &Path) {
         (ServiceId::Muse, ServiceState::default()),
         (ServiceId::Claude, fetched(42.0, 71.0).apply(NOW, Outcome::Expired)),
     ];
-    let cases: [(&str, &[(ServiceId, ServiceState)], Language, bool, u32); 5] = [
+    /// 見出し・状態・言語・暗いか・DPI。
+    type Case<'a> = (&'a str, &'a [(ServiceId, ServiceState)], Language, bool, u32);
+    let cases: [Case; 5] = [
         ("ja, dark", &typical, Language::Ja, true, 96),
         ("en, dark", &typical, Language::En, true, 96),
         ("ja, light", &typical, Language::Ja, false, 96),
