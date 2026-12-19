@@ -332,7 +332,10 @@ impl HostContext {
         let Some(path) = &self.config_path else {
             return Err(text(language, Text::NoConfigFolder).to_string());
         };
-        config::save(path, &config).map_err(|error| fill(text(language, Text::SaveFailed), &error.to_string()))?;
+        config::save(path, &config).map_err(|error| {
+            log::line(&format!("settings: cannot save {}: {error}", path.display()));
+            fill(text(language, Text::SaveFailed), &error.to_string())
+        })?;
         log::line(&format!("settings saved: {}", path.display()));
         self.language.set(config.language.resolve(lang::ui_language()));
         *self.taskbar_override.borrow_mut() = None;
