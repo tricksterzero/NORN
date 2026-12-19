@@ -2,7 +2,7 @@
 name = "norn"
 version = "0.1.0"
 edition = "2024"
-description = "Shows Claude and Codex usage limits as bars inside the Windows taskbar"
+description = "Shows Claude, Codex and Muse Code usage limits as bars inside the Windows taskbar"
 license = "MIT"
 
 [[bin]]
