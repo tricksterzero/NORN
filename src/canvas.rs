@@ -231,8 +231,8 @@ mod tests {
     #[test]
     fn half_coverage_blends_half() {
         let mut pixmap = Pixmap::new(1, 1);
-        let mask = Mask { width: 1, height: 1, coverage: vec![255] };
-        pixmap.draw_mask(0, 0, &mask, Rgba::rgb(200, 100, 0).faded(0.5));
+        let mask = Mask { width: 1, height: 1, coverage: vec![128] };
+        pixmap.draw_mask(0, 0, &mask, Rgba::rgb(200, 100, 0));
         assert_eq!(pixmap.pixel(0, 0), Some([0, 50, 100, 128]));
     }
 
@@ -245,7 +245,9 @@ mod tests {
         let corner = pixmap.pixel(0, 0).unwrap()[3];
         assert!(corner > 0 && corner < 255, "{corner}");
         // 幅 0 の矩形は何もしない。
+        let before = pixmap.clone();
         pixmap.fill_round_rect(Rect { x: 0, y: 0, w: 0, h: 4 }, 2.0, Rgba::rgb(0, 0, 0));
+        assert_eq!(pixmap, before);
     }
 
     #[test]
