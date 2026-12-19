@@ -114,11 +114,12 @@ mod tests {
 
     #[test]
     fn ignores_empty_rects_and_rects_off_the_cross_axis() {
+        // どれも、並ぶ向きでは末尾の候補（1374〜1440）と重なる位置に置く。
         let avoid = vec![
-            Rect { x: 0, y: 1300, w: 0, h: 50 },
-            Rect { x: 0, y: 1300, w: 160, h: 0 },
-            Rect { x: 160, y: 1300, w: 40, h: 50 }, // 右の外
-            Rect { x: -40, y: 1300, w: 40, h: 50 }, // 左の外
+            Rect { x: 0, y: 1400, w: 0, h: 40 },
+            Rect { x: 0, y: 1400, w: 160, h: 0 },
+            Rect { x: 160, y: 1400, w: 40, h: 40 }, // 右の外
+            Rect { x: -40, y: 1400, w: 40, h: 40 }, // 左の外
         ];
         assert_eq!(place(&vertical(None, avoid), 66).map(|r| r.y), Some(1374));
         // 一部でも太さの向きに重なれば避ける。
