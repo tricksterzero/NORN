@@ -628,7 +628,7 @@ mod tests {
     }
 
     #[test]
-    fn cancel_close_and_escape_do_not_save() {
+    fn cancel_and_close_do_not_save() {
         let _guard = lock_gui_resource_tests();
         for close in [
             |dialog: HWND| unsafe { SendMessageW(dialog, WM_COMMAND, Some(WPARAM(ID_CANCEL as usize)), None) },

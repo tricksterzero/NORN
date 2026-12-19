@@ -339,7 +339,7 @@ pub fn resets_in(language: Language, secs: u64) -> String {
     fill(text(language, Text::ResetsIn), &duration(language, secs))
 }
 
-/// 残り時間（秒）の書き方。分は切り捨てる（例: `1時間56分`、`1 h 56 min`、`6日10時間`、`6 d 10 h`）。
+/// 残り時間（秒）の書き方。1日以上は時間まで、1日未満は分まで出し、その下は切り捨てる（例: `1時間56分`、`1 h 56 min`、`6日10時間`、`6 d 10 h`）。
 pub fn duration(language: Language, secs: u64) -> String {
     let minutes = secs / 60;
     let (days, hours, minutes) = (minutes / 1440, minutes / 60 % 24, minutes % 60);
@@ -370,7 +370,7 @@ mod tests {
                 let written = text(language, key);
                 assert!(!written.trim().is_empty(), "{language:?} {key:?}");
             }
-            // 値を埋める文言は、両方の言語で `{}` を1つだけ持つ。
+            // `{}` の数は、両方の言語で同じで、多くても1つ。
             let holes = |language| text(language, key).matches("{}").count();
             assert_eq!(holes(Language::Ja), holes(Language::En), "{key:?}");
             assert!(holes(Language::Ja) <= 1, "{key:?}");
