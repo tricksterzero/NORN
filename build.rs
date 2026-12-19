@@ -6,6 +6,7 @@ fn main() {
     println!("cargo:rerun-if-changed=res/settings.rc");
     println!("cargo:rerun-if-changed=res/resource.h");
     println!("cargo:rerun-if-changed=res/app.manifest");
+    println!("cargo:rerun-if-changed=res/app.ico");
     // バージョンは Cargo.toml の version から（version.h）
     println!("cargo:rerun-if-changed=Cargo.toml");
     generate_version_header();

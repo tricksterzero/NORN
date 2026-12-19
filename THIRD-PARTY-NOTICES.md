@@ -79,13 +79,21 @@ dealings in these Data Files or Software without prior written
 authorization of the copyright holder.
 ```
 
-- `COPYRIGHT-library.html` の、ファイル・フォルダの名前が書かれていない項目: Apache-2.0 WITH LLVM-exception AND (Apache-2.0 OR MIT)。Copyright 2003-2019 University of Illinois at Urbana-Champaign、The Rust Project Developers。Apache License 2.0 の本文は下の「3」です
+- `COPYRIGHT-library.html` の、ファイル・フォルダの名前が書かれていない項目: Apache-2.0 WITH LLVM-exception AND (Apache-2.0 OR MIT)。Copyright 2003-2019 University of Illinois at Urbana-Champaign、The Rust Project Developers。Apache License 2.0 の本文は下の「4」です
 - `library/backtrace`（パニックなどのときのバックトレースの表示）: Apache-2.0 OR MIT。Copyright 2014 Alex Crichton、The Rust Project Developers。MIT ライセンスで利用しています
 - `library/std/src/sync/mpmc`（`std::sync::mpsc` のチャンネル）: Apache-2.0 OR MIT。Copyright 2019 The Crossbeam Project Developers、The Rust Project Developers。MIT ライセンスで利用しています
 
+## 3. アイコン（Phosphor Icons）
+
+`NORN.exe` のアイコン（`res/app.ico`）は、Phosphor Icons の yarn をもとにしています（背景を足し、色を変えています）。
+
+- Copyright (c) 2023 Phosphor Icons
+- ライセンス: MIT（本文は下の「MIT ライセンスの本文」）
+- 出典: https://github.com/phosphor-icons/core
+
 ### MIT ライセンスの本文
 
-上の「1」「2」の著作権者の表示と合わせて、次の許諾の表示が適用されます。
+上の「1」「2」「3」の著作権者の表示と合わせて、次の許諾の表示が適用されます。
 
 ```
 Permission is hereby granted, free of charge, to any person obtaining a copy
@@ -107,7 +115,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ```
 
-## 3. Apache License, Version 2.0 の本文
+## 4. Apache License, Version 2.0 の本文
 
 ```
                               Apache License

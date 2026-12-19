@@ -3,6 +3,9 @@
 #include <windows.h>
 #include "resource.h"
 
+// exe のアイコン（最初の ICON リソースがエクスプローラーなどに出る）。
+1 ICON "app.ico"
+
 // アプリケーションマニフェスト（Common Controls v6・Per-Monitor V2・Windows 10/11・asInvoker）。
 // ID 1 = CREATEPROCESS_MANIFEST_RESOURCE_ID、型 24 = RT_MANIFEST。
 1 24 "app.manifest"
