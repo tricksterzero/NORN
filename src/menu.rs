@@ -58,7 +58,7 @@ impl ModalState {
         self.open.get()
     }
 
-    /// 終了の要求が来て、メニューを閉じた（またはメニューを開かなかった）か。
+    /// 終了の要求が来て、モーダル（メニュー・メッセージボックス）を閉じた（またはモーダルを開かなかった）か。
     pub fn exit_pending(&self) -> bool {
         self.exit_pending.get()
     }
@@ -246,7 +246,7 @@ mod tests {
     }
 
     #[test]
-    fn exit_request_closes_the_open_menu_and_drops_the_choice() {
+    fn exit_request_closes_the_open_menu() {
         let _guard = lock_gui_resource_tests();
         let state: &'static ModalState = Box::leak(Box::default());
         let owner = owner_window();

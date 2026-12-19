@@ -576,7 +576,8 @@ mod tests {
     use windows::Win32::System::Threading::{GR_GDIOBJECTS, GR_USEROBJECTS, GetCurrentProcess, GetGuiResources};
     use windows::Win32::System::Time::TIME_ZONE_INFORMATION;
     use windows::Win32::UI::WindowsAndMessaging::{
-        GWL_EXSTYLE, GetWindowLongW, IsWindowVisible, MSG, PM_REMOVE, PeekMessageW, SendMessageW,
+        GWL_EXSTYLE, GetWindowLongW, IsWindowVisible, MSG, PM_REMOVE, PeekMessageW, SWP_NOSIZE, SWP_NOZORDER,
+        SendMessageW,
     };
 
     /// 2026-12-19 09:05（日本時間、土曜日）。
@@ -853,8 +854,23 @@ mod tests {
                 notice: None,
             };
             popup.update(placement(), english.clone()).unwrap();
-            assert_ne!(taskbar::window_rect(popup.hwnd()).unwrap().w, width, "the English text has another width");
+            let placed = taskbar::window_rect(popup.hwnd()).unwrap();
+            assert_ne!(placed.w, width, "the English text has another width");
+            // 1 ピクセル動かす。同じ中身なら描き直さず、置き直さないので、動かした位置のまま。
+            unsafe {
+                SetWindowPos(
+                    popup.hwnd(),
+                    None,
+                    placed.x + 1,
+                    placed.y,
+                    0,
+                    0,
+                    SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE,
+                )
+            }
+            .unwrap();
             popup.update(placement(), english).unwrap();
+            assert_eq!(taskbar::window_rect(popup.hwnd()).unwrap().x, placed.x + 1);
         }
         take_close_requests();
         assert_eq!(counts(), before);
