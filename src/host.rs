@@ -5,6 +5,8 @@
 //! 取得のスレッドは状態が変わると `WM_NORN_STATE` を投げるだけで、UI のスレッドは取得を待たない。
 //! 状態が変わるたびに、選んだタスクバーに埋め込んだバーを描き直す。
 //! 時計などの位置の読み取りのスレッドも、読み終えると `WM_NORN_TRAY` を投げるだけにする。
+//! タスクバーの大きさ・向き・ほかのアプリの子ウィンドウ・DPI・明暗の変化は通知が来ないものがあるので、
+//! 2 秒ごとに見直し、変わったときだけ描き直す。エクスプローラーの再起動は `TaskbarCreated` で知る。
 
 use std::cell::RefCell;
 
@@ -12,8 +14,8 @@ use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GWLP_USERDATA, GetMessageW, GetWindowLongPtrW,
-    MSG, PostMessageW, PostQuitMessage, RegisterClassExW, SetTimer, SetWindowLongPtrW, TranslateMessage, WM_APP,
-    WM_DESTROY, WM_NCDESTROY, WM_TIMER, WNDCLASSEXW, WS_EX_TOOLWINDOW, WS_POPUP,
+    MSG, PostMessageW, PostQuitMessage, RegisterClassExW, RegisterWindowMessageW, SetTimer, SetWindowLongPtrW,
+    TranslateMessage, WM_APP, WM_DESTROY, WM_NCDESTROY, WM_TIMER, WNDCLASSEXW, WS_EX_TOOLWINDOW, WS_POPUP,
 };
 use windows::core::{PCWSTR, w};
 
@@ -28,6 +30,10 @@ pub const WM_NORN_STATE: u32 = WM_APP + 1;
 const WM_NORN_TRAY: u32 = WM_APP + 2;
 /// `--exit-after` のタイマー。
 const TIMER_EXIT: usize = 1;
+/// タスクバーの様子（大きさ・向き・ほかのアプリの子ウィンドウ・DPI・明暗）を見直すタイマー。
+const TIMER_FOLLOW: usize = 2;
+/// 見直す間隔（ミリ秒）。変化が無ければ描き直さない。
+const FOLLOW_INTERVAL_MS: u32 = 2000;
 const CLASS_NAME: PCWSTR = w!("NORN.Host");
 
 /// 隠したウィンドウのコンテキスト。`GWLP_USERDATA` に置き、共有参照で取り出す。
@@ -37,24 +43,31 @@ struct HostContext {
     /// 最後にコンソールへ書いた状態と置き場所（同じ内容を繰り返し書かない）。
     last_report: RefCell<String>,
     last_shown: RefCell<String>,
+    /// エクスプローラーがタスクバーを作り直したときに送るメッセージ（`RegisterWindowMessageW` の値）。
+    taskbar_created: u32,
 }
 
 /// `text` が `last` と違えば、コンソールへ書いて覚える。
 fn print_if_changed(last: &RefCell<String>, text: String) {
     let mut last = last.borrow_mut();
     if *last != text {
-        println!("{text}");
+        println!("{} {text}", time::local_clock());
         *last = text;
     }
 }
 
 impl HostContext {
-    /// 状態を描き直し、状態と置き場所が前に書いたものと違えば、コンソールへ書く。
+    /// 取得の状態が変わった。状態をコンソールへ書き、描き直す。
     fn update(&self) {
+        print_if_changed(&self.last_report, report::describe_all(&self.poller.snapshot(), time::now_unix()));
+        self.follow();
+    }
+
+    /// 描き直す（前回と同じ内容なら描かない）。置き場所が前に書いたものと違えば、コンソールへ書く。
+    fn follow(&self) {
         let states = self.poller.snapshot();
         let now = time::now_unix();
-        print_if_changed(&self.last_report, report::describe_all(&states, now));
-        // 描き直しの途中で同じ処理に戻ってきたら、今回は描かない（次の更新で描く）。
+        // 描き直しの途中で同じ処理に戻ってきたら、今回は描かない（次の見直しで描く）。
         if let Ok(mut display) = self.display.try_borrow_mut() {
             let shown = display.refresh(&states, now);
             print_if_changed(&self.last_shown, shown.join("\n"));
@@ -64,9 +77,20 @@ impl HostContext {
     /// 届いた時計などの位置を取り込んで、描き直す。
     fn take_tray_readings(&self) {
         if let Ok(mut display) = self.display.try_borrow_mut() {
-            display.take_readings();
+            for line in display.take_readings() {
+                println!("{} {line}", time::local_clock());
+            }
         }
-        self.update();
+        self.follow();
+    }
+
+    /// エクスプローラーがタスクバーを作り直した。覚えたことを捨てて置き直す（後は定期の見直しに任せる）。
+    fn on_taskbar_created(&self) {
+        println!("{} TaskbarCreated", time::local_clock());
+        if let Ok(mut display) = self.display.try_borrow_mut() {
+            display.forget_taskbars();
+        }
+        self.follow();
     }
 }
 
@@ -134,12 +158,14 @@ pub fn run(sources: Sources, exit_after_secs: Option<u32>, taskbar: TaskbarChoic
         display: RefCell::new(display),
         last_report: RefCell::new(String::new()),
         last_shown: RefCell::new(String::new()),
+        taskbar_created: unsafe { RegisterWindowMessageW(w!("TaskbarCreated")) },
     }));
     unsafe { SetWindowLongPtrW(hwnd, GWLP_USERDATA, raw_context as isize) };
     // 取得を待たずに、未取得の状態で一度置く。
     if let Some(context) = context(hwnd) {
         context.update();
     }
+    unsafe { SetTimer(Some(hwnd), TIMER_FOLLOW, FOLLOW_INTERVAL_MS, None) };
     if let Some(secs) = exit_after_secs {
         unsafe { SetTimer(Some(hwnd), TIMER_EXIT, exit_timer_ms(secs), None) };
     }
@@ -177,6 +203,12 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
             }
             LRESULT(0)
         }
+        WM_TIMER if wparam.0 == TIMER_FOLLOW => {
+            if let Some(context) = context(hwnd) {
+                context.follow();
+            }
+            LRESULT(0)
+        }
         WM_TIMER if wparam.0 == TIMER_EXIT => {
             let _ = unsafe { DestroyWindow(hwnd) };
             LRESULT(0)
@@ -192,6 +224,13 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
                 drop(unsafe { Box::from_raw(ptr) });
             }
             unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
+        }
+        // `TaskbarCreated` は実行時に決まる値なので、定数の腕には書けない。
+        _ if msg != 0 && context(hwnd).is_some_and(|context| msg == context.taskbar_created) => {
+            if let Some(context) = context(hwnd) {
+                context.on_taskbar_created();
+            }
+            LRESULT(0)
         }
         _ => unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) },
     }

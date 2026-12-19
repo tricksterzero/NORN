@@ -179,6 +179,8 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
             unsafe { SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0) };
             let alive = unsafe { Rc::from_raw(ptr) };
             alive.set(false);
+            // エクスプローラーの再起動でも届く。追従を確かめられるように、コンソールに書く。
+            println!("{} bar window destroyed", crate::time::local_clock());
         }
     }
     unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }

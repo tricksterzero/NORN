@@ -48,7 +48,7 @@ fn wide_to_string(value: &[u16]) -> String {
 }
 
 /// `hwnd` のあるモニター。読めなければ `None`。
-fn monitor_of(hwnd: HWND) -> Option<Monitor> {
+pub fn monitor_of(hwnd: HWND) -> Option<Monitor> {
     let monitor = unsafe { MonitorFromWindow(hwnd, MONITOR_DEFAULTTONULL) };
     if monitor.is_invalid() {
         return None;
@@ -79,16 +79,20 @@ fn monitor_of(hwnd: HWND) -> Option<Monitor> {
     None
 }
 
-/// 全てのタスクバー（メインが先、続いてサブ）。
-pub fn all_taskbars() -> Vec<Taskbar> {
-    let mut found: Vec<Taskbar> =
-        main_taskbar().into_iter().map(|hwnd| Taskbar { hwnd, is_main: true, monitor: monitor_of(hwnd) }).collect();
+/// 全てのタスクバーの HWND と、メインか（メインが先、続いてサブ）。モニターは読まない。
+pub fn taskbar_windows() -> Vec<(HWND, bool)> {
+    let mut found: Vec<(HWND, bool)> = main_taskbar().into_iter().map(|hwnd| (hwnd, true)).collect();
     let mut previous = None;
     while let Ok(hwnd) = unsafe { FindWindowExW(None, previous, w!("Shell_SecondaryTrayWnd"), PCWSTR::null()) } {
         previous = Some(hwnd);
-        found.push(Taskbar { hwnd, is_main: false, monitor: monitor_of(hwnd) });
+        found.push((hwnd, false));
     }
     found
+}
+
+/// 全てのタスクバーと、そのモニター。
+pub fn all_taskbars() -> Vec<Taskbar> {
+    taskbar_windows().into_iter().map(|(hwnd, is_main)| Taskbar { hwnd, is_main, monitor: monitor_of(hwnd) }).collect()
 }
 
 fn process_id(hwnd: HWND) -> u32 {

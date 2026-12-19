@@ -40,6 +40,8 @@ pub struct Reading {
     pub window: Rect,
     /// 要素の矩形（タスクバーのクライアント座標）。読めなかったときはその理由。
     pub area: Result<Vec<Rect>, Failure>,
+    /// 読むのにかかった時間（ミリ秒）。
+    pub elapsed_ms: u128,
 }
 
 /// UI オートメーションの要素を、通知まわりのものとして数えるか。
@@ -102,6 +104,7 @@ fn create_automation() -> Result<IUIAutomation, String> {
 }
 
 fn read(automation: Result<&IUIAutomation, &String>, taskbar: HWND) -> Reading {
+    let started = std::time::Instant::now();
     let before = taskbar::window_rect(taskbar);
     let area = match automation {
         Ok(automation) => find_area(automation, taskbar),
@@ -116,7 +119,7 @@ fn read(automation: Result<&IUIAutomation, &String>, taskbar: HWND) -> Reading {
         (Some(_), Some(_)) => Err(Failure::TaskbarMoved),
         _ => Err(Failure::Other("the taskbar is gone".to_string())),
     };
-    Reading { taskbar: taskbar.0 as isize, window, area }
+    Reading { taskbar: taskbar.0 as isize, window, area, elapsed_ms: started.elapsed().as_millis() }
 }
 
 /// 通知まわりの要素の矩形（スクリーン座標）。

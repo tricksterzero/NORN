@@ -2,6 +2,14 @@
 
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use windows::Win32::System::SystemInformation::GetLocalTime;
+
+/// 今の地方時の時刻（`HH:MM:SS`）。コンソールに書く行の頭に付ける。
+pub fn local_clock() -> String {
+    let now = unsafe { GetLocalTime() };
+    format!("{:02}:{:02}:{:02}", now.wHour, now.wMinute, now.wSecond)
+}
+
 /// 今の時刻（UNIX 時間の秒）。
 pub fn now_unix() -> i64 {
     match SystemTime::now().duration_since(UNIX_EPOCH) {
