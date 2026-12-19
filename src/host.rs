@@ -9,13 +9,14 @@
 //! 2 秒ごとに見直し、変わったときだけ描き直す。エクスプローラーの再起動は `TaskbarCreated` で知る。
 //! バーの右クリックで、このウィンドウがメニューを出す。メニューの間に届いた閉じる要求（`WM_CLOSE`・
 //! `--exit-after` のタイマー）は、メニューを閉じてから、メニューを出した処理が戻った後にウィンドウを壊す。
-//! 設定のダイアログ（モードレス）はこのウィンドウのコンテキストが持ち、閉じる要求（`WM_NORN_SETTINGS_CLOSED`）を
-//! 受けて壊す。このウィンドウが壊れるときも、コンテキストと一緒に壊れる。
+//! 設定のダイアログ（モードレス）とポップアップはこのウィンドウのコンテキストが持ち、閉じる要求
+//! （`WM_NORN_SETTINGS_CLOSED`・`WM_NORN_POPUP_CLOSED`）を受けて壊す。このウィンドウが壊れるときも、コンテキストと
+//! 一緒に壊れる。ポップアップは、バーの左クリックで開き、開いているときの同じバーの左クリックで閉じる。
 
 use std::cell::{Cell, RefCell};
 use std::path::PathBuf;
 
-use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, WPARAM};
+use windows::Win32::Foundation::{HINSTANCE, HWND, LPARAM, LRESULT, POINT, WPARAM};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GWLP_USERDATA, GetMessageW, GetWindowLongPtrW,
@@ -24,11 +25,13 @@ use windows::Win32::UI::WindowsAndMessaging::{
 };
 use windows::core::{PCWSTR, w};
 
+use crate::bar::Notify;
 use crate::config::{self, Config, TaskbarChoice};
 use crate::display::Display;
 use crate::lang::{self, Language, Text, fill, text};
 use crate::menu::{self, Command, ModalState};
 use crate::poller::{self, Environment, Poller, Sources};
+use crate::popup::{self, PopupWindow};
 use crate::settings::{self, SettingsWindow};
 use crate::taskbar::{self, Monitor};
 use crate::{idle, report, time};
@@ -41,6 +44,10 @@ const WM_NORN_TRAY: u32 = WM_APP + 2;
 const WM_NORN_MENU: u32 = WM_APP + 3;
 /// 設定のダイアログを閉じる（ダイアログの OK・キャンセルなどから投げる）。
 const WM_NORN_SETTINGS_CLOSED: u32 = WM_APP + 4;
+/// バーが左クリックされた（バーのウィンドウから投げる。`WPARAM` はバーの HWND）。
+const WM_NORN_POPUP: u32 = WM_APP + 5;
+/// ポップアップを閉じる（ポップアップが前面でなくなったとき・Esc で投げる。`WPARAM` はポップアップの HWND）。
+const WM_NORN_POPUP_CLOSED: u32 = WM_APP + 6;
 /// `--exit-after` のタイマー。
 const TIMER_EXIT: usize = 1;
 /// タスクバーの様子（大きさ・向き・ほかのアプリの子ウィンドウ・DPI・明暗）を見直すタイマー。
@@ -51,6 +58,7 @@ const CLASS_NAME: PCWSTR = w!("NORN.Host");
 
 /// 隠したウィンドウのコンテキスト。`GWLP_USERDATA` に置き、共有参照で取り出す。
 struct HostContext {
+    instance: HINSTANCE,
     poller: Poller,
     display: RefCell<Display>,
     /// 最後にコンソールへ書いた状態と置き場所（同じ内容を繰り返し書かない）。
@@ -70,6 +78,8 @@ struct HostContext {
     modal: ModalState,
     /// 開いている設定のダイアログ。
     settings: RefCell<Option<SettingsWindow>>,
+    /// 開いているポップアップ。
+    popup: RefCell<Option<PopupWindow>>,
 }
 
 /// `text` が `last` と違えば、コンソールへ書いて覚える。
@@ -100,6 +110,52 @@ impl HostContext {
             drop(config);
             let shown = display.refresh(&states, now);
             print_if_changed(&self.last_shown, shown.join("\n"));
+        }
+        self.update_popup(&states, now);
+    }
+
+    /// ポップアップの中身。
+    fn popup_sections(
+        &self,
+        states: &[(poller::ServiceId, crate::state::ServiceState)],
+        now: i64,
+    ) -> Vec<popup::Section> {
+        let bars = self.config.borrow().bars;
+        popup::sections(states, &bars, self.language.get(), now, &|unix| time::local_time(unix, None))
+    }
+
+    /// 開いているポップアップを描き直す（変わっていなければ描かない）。バーが無くなっていたら閉じる。
+    fn update_popup(&self, states: &[(poller::ServiceId, crate::state::ServiceState)], now: i64) {
+        let Ok(mut slot) = self.popup.try_borrow_mut() else { return };
+        let Some(open) = slot.as_mut() else { return };
+        let result = match popup::placement_of(open.bar()) {
+            Some(placement) => open.update(placement, self.popup_sections(states, now)),
+            None => Err("the bar is gone".to_string()),
+        };
+        if let Err(message) = result {
+            println!("{} popup closed: {message}", time::local_clock());
+            let closed = slot.take();
+            drop(slot);
+            drop(closed);
+        }
+    }
+
+    /// バー `bar` の左クリック: 開いていれば閉じ、それが同じバーならそこまで。違えば `bar` の場所に開く。
+    fn toggle_popup(&self, host: HWND, bar: HWND) {
+        let closed = self.popup.borrow_mut().take();
+        let same_bar = closed.as_ref().is_some_and(|open| open.bar() == bar);
+        drop(closed);
+        if same_bar {
+            return;
+        }
+        let Some(placement) = popup::placement_of(bar) else { return };
+        let sections = self.popup_sections(&self.poller.snapshot(), time::now_unix());
+        if sections.is_empty() {
+            return;
+        }
+        match PopupWindow::open(self.instance, host, WM_NORN_POPUP_CLOSED, bar, placement, sections) {
+            Ok(open) => *self.popup.borrow_mut() = Some(open),
+            Err(message) => println!("{} popup: {message}", time::local_clock()),
         }
     }
 
@@ -263,14 +319,12 @@ pub fn run(
         // ウィンドウが壊れた後は失敗するだけなので、結果は見ない。
         let _ = unsafe { PostMessageW(Some(HWND(target as _)), msg, WPARAM(0), LPARAM(0)) };
     };
-    let display = match Display::new(
-        instance.into(),
-        hwnd,
-        WM_NORN_MENU,
-        taskbar_override.clone().unwrap_or_else(|| config.taskbar.clone()),
-        config.bars,
-        Box::new(move || post(WM_NORN_TRAY)),
-    ) {
+    let notify = Notify { host: hwnd, context_menu: WM_NORN_MENU, left_click: WM_NORN_POPUP };
+    let choice = taskbar_override.clone().unwrap_or_else(|| config.taskbar.clone());
+    let tray_read = Box::new(move || post(WM_NORN_TRAY));
+    let display = match popup::register_class(instance.into())
+        .and_then(|()| Display::new(instance.into(), notify, choice, config.bars, tray_read))
+    {
         Ok(display) => display,
         Err(message) => {
             let _ = unsafe { DestroyWindow(hwnd) };
@@ -288,6 +342,7 @@ pub fn run(
         },
     );
     let raw_context = Box::into_raw(Box::new(HostContext {
+        instance: instance.into(),
         poller,
         display: RefCell::new(display),
         last_report: RefCell::new(String::new()),
@@ -299,6 +354,7 @@ pub fn run(
         language: Cell::new(language),
         modal: ModalState::default(),
         settings: RefCell::new(None),
+        popup: RefCell::new(None),
     }));
     unsafe { SetWindowLongPtrW(hwnd, GWLP_USERDATA, raw_context as isize) };
     // 取得を待たずに、未取得の状態で一度置く。
@@ -356,6 +412,24 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
                 // 借用を返してから壊す。
                 let window = context.settings.borrow_mut().take();
                 drop(window);
+            }
+            LRESULT(0)
+        }
+        WM_NORN_POPUP => {
+            if let Some(context) = context(hwnd) {
+                context.toggle_popup(hwnd, HWND(wparam.0 as *mut _));
+            }
+            LRESULT(0)
+        }
+        WM_NORN_POPUP_CLOSED => {
+            if let Some(context) = context(hwnd) {
+                // 閉じる要求を投げた後に、別のポップアップを開いていることがあるので、HWND で確かめる。
+                let mut slot = context.popup.borrow_mut();
+                if slot.as_ref().is_some_and(|open| open.hwnd().0 as usize == wparam.0) {
+                    let closed = slot.take();
+                    drop(slot);
+                    drop(closed);
+                }
             }
             LRESULT(0)
         }

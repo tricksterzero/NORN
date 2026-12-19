@@ -2,7 +2,9 @@
 
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use windows::Win32::Foundation::{FILETIME, SYSTEMTIME};
 use windows::Win32::System::SystemInformation::GetLocalTime;
+use windows::Win32::System::Time::{FileTimeToSystemTime, SystemTimeToTzSpecificLocalTime, TIME_ZONE_INFORMATION};
 
 /// 今の地方時の時刻（`HH:MM:SS`）。コンソールに書く行の頭に付ける。
 pub fn local_clock() -> String {
@@ -11,7 +13,6 @@ pub fn local_clock() -> String {
 }
 
 /// 地方時の日時（分まで）。値の範囲は `new` で確かめる。
-#[cfg_attr(not(test), allow(dead_code))] // ポップアップの日時の表示で使う
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct LocalTime {
     year: u16,
@@ -22,7 +23,6 @@ pub struct LocalTime {
     minute: u16,
 }
 
-#[cfg_attr(not(test), allow(dead_code))]
 impl LocalTime {
     /// 月は 1〜12、日は 1〜その月の日数、曜日は 0（日曜）〜6、時は 0〜23、分は 0〜59。範囲の外なら `None`。
     pub fn new(year: u16, month: u16, day: u16, weekday: u16, hour: u16, minute: u16) -> Option<LocalTime> {
@@ -59,6 +59,22 @@ impl LocalTime {
     pub fn same_day(self, other: LocalTime) -> bool {
         (self.year, self.month, self.day) == (other.year, other.month, other.day)
     }
+}
+
+/// 1601-01-01（FILETIME の起点）から 1970-01-01 までの秒数。
+const FILETIME_TO_UNIX_SECS: i64 = 11_644_473_600;
+
+/// UNIX 時間の秒 `unix` を、タイムゾーン `zone`（`None` は今の Windows の設定）の地方時にする。秒は切り捨てる。
+/// 夏時間は、そのタイムゾーンのその年の規則で扱う。Windows で扱えない日時（1601 年より前など）は `None`。
+pub fn local_time(unix: i64, zone: Option<&TIME_ZONE_INFORMATION>) -> Option<LocalTime> {
+    let ticks = unix.checked_add(FILETIME_TO_UNIX_SECS)?.checked_mul(10_000_000)?;
+    let ticks = u64::try_from(ticks).ok()?;
+    let file = FILETIME { dwLowDateTime: ticks as u32, dwHighDateTime: (ticks >> 32) as u32 };
+    let mut utc = SYSTEMTIME::default();
+    unsafe { FileTimeToSystemTime(&file, &mut utc) }.ok()?;
+    let mut local = SYSTEMTIME::default();
+    unsafe { SystemTimeToTzSpecificLocalTime(zone.map(|zone| zone as *const _), &utc, &mut local) }.ok()?;
+    LocalTime::new(local.wYear, local.wMonth, local.wDay, local.wDayOfWeek, local.wHour, local.wMinute)
 }
 
 /// 今の時刻（UNIX 時間の秒）。
@@ -196,6 +212,36 @@ mod tests {
                 "{month} {day} {weekday} {hour} {minute}"
             );
         }
+    }
+
+    /// 夏時間の無い、UTC との差が `bias_minutes`（UTC = 地方時 + bias）のタイムゾーン。
+    fn fixed_zone(bias_minutes: i32) -> TIME_ZONE_INFORMATION {
+        TIME_ZONE_INFORMATION { Bias: bias_minutes, ..Default::default() }
+    }
+
+    #[test]
+    fn converts_to_local_time_with_date_change() {
+        let japan = fixed_zone(-540);
+        let at = |text| parse_rfc3339(text).unwrap();
+        // 2026-12-19 は土曜日（6）。
+        assert_eq!(local_time(at("2026-12-19T03:30:59Z"), Some(&japan)), LocalTime::new(2026, 12, 19, 6, 12, 30));
+        // 日本時間では年が変わる（2027-01-01 は金曜日）。
+        assert_eq!(local_time(at("2026-12-31T15:00:00Z"), Some(&japan)), LocalTime::new(2027, 1, 1, 5, 0, 0));
+        // UTC より遅いタイムゾーンでは前の日になる（2025-12-31 は水曜日）。
+        assert_eq!(
+            local_time(at("2026-01-01T03:00:00Z"), Some(&fixed_zone(300))),
+            LocalTime::new(2025, 12, 31, 3, 22, 0)
+        );
+        assert_eq!(local_time(0, Some(&fixed_zone(0))), LocalTime::new(1970, 1, 1, 4, 0, 0));
+    }
+
+    #[test]
+    fn local_time_rejects_dates_windows_cannot_hold() {
+        let utc = fixed_zone(0);
+        assert_eq!(local_time(-FILETIME_TO_UNIX_SECS - 1, Some(&utc)), None);
+        assert_eq!(local_time(i64::MIN, Some(&utc)), None);
+        assert_eq!(local_time(i64::MAX, Some(&utc)), None);
+        assert_eq!(local_time(-FILETIME_TO_UNIX_SECS, Some(&utc)), LocalTime::new(1601, 1, 1, 1, 0, 0));
     }
 
     #[test]

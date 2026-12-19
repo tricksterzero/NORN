@@ -96,7 +96,7 @@ pub fn label(service: ServiceId) -> &'static str {
 }
 
 /// `now` の時点で出せる枠の使用率。リセット時刻を過ぎた枠と、有限でない値は出せない（`None`）。負の値は 0 にする。
-fn current_percent(window: &Window, now: i64) -> Option<f64> {
+pub fn current_percent(window: &Window, now: i64) -> Option<f64> {
     if window.resets_at.is_some_and(|at| at <= now) {
         return None;
     }
@@ -115,6 +115,11 @@ pub fn shown_percent(percent: f64) -> u32 {
     (percent.floor() as u64).min(u64::from(MAX_SHOWN_PERCENT)) as u32
 }
 
+/// 使用率（0 以上の有限の値）のバーの塗り。100% を超えたら満杯で止める。
+pub fn fill_of(percent: f64) -> Fill {
+    Fill { fraction: (percent / 100.0).min(1.0), level: level(percent) }
+}
+
 /// 1つのサービスの行。2本とも off なら `None`（行ごと隠す）。
 pub fn row_view(service: ServiceId, state: &ServiceState, toggles: Toggles, now: i64) -> Option<RowView> {
     let kinds: Vec<WindowKind> = [(WindowKind::FiveHour, toggles.five_hour), (WindowKind::Weekly, toggles.weekly)]
@@ -126,13 +131,7 @@ pub fn row_view(service: ServiceId, state: &ServiceState, toggles: Toggles, now:
     }
     let usage = state.last.as_ref().map(|reading| &reading.usage);
     let percent_of = |kind| usage.and_then(|usage| window_of(usage, kind)).and_then(|w| current_percent(w, now));
-    let bars: Vec<Bar> = kinds
-        .iter()
-        .map(|&kind| Bar {
-            kind,
-            fill: percent_of(kind).map(|percent| Fill { fraction: (percent / 100.0).min(1.0), level: level(percent) }),
-        })
-        .collect();
+    let bars: Vec<Bar> = kinds.iter().map(|&kind| Bar { kind, fill: percent_of(kind).map(fill_of) }).collect();
     let number = kinds
         .iter()
         .map(|&kind| percent_of(kind).map_or(NO_VALUE.to_string(), |p| shown_percent(p).to_string()))

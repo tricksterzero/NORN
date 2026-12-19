@@ -22,6 +22,7 @@ mod mock;
 mod muse;
 mod placement;
 mod poller;
+mod popup;
 #[cfg(test)]
 mod preview;
 mod process;

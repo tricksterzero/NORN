@@ -10,7 +10,7 @@ use crate::poller::ServiceId;
 use crate::render::{Theme, render};
 use crate::state::{Failure, FailureKind, Outcome, ServiceState};
 use crate::text::{GdiText, TextRaster};
-use crate::usage::{Usage, Window};
+use crate::usage::{ModelWindow, Usage, Window};
 use crate::view::{RowView, Toggles, row_view};
 
 const NOW: i64 = 1_800_000_000;
@@ -232,6 +232,77 @@ fn horizontal(dir: &Path) {
     sheet.save(dir, "5-horizontal.png", 2);
 }
 
+/// ポップアップ（日本時間で書く）。いろいろな状態を、言語・明暗・DPI を変えて並べる。
+fn popups(dir: &Path) {
+    use crate::config::BarToggles;
+    use crate::lang::Language;
+    use crate::popup::{render as render_popup, sections};
+    use crate::time::local_time;
+    use windows::Win32::System::Time::TIME_ZONE_INFORMATION;
+
+    let japan = TIME_ZONE_INFORMATION { Bias: -540, ..Default::default() };
+    let local = |unix| local_time(unix, Some(&japan));
+    let mut claude = usage(17.0, 59.0);
+    claude.models = vec![
+        ModelWindow { model: "Model A".into(), window: Window { percent: 7.0, resets_at: Some(NOW + 3 * 86_400) } },
+        ModelWindow { model: "Model B".into(), window: Window { percent: 64.0, resets_at: Some(NOW + 26 * 3600) } },
+    ];
+    let mut codex = usage(85.0, 104.0);
+    codex.five_hour.as_mut().unwrap().resets_at = Some(NOW - 1);
+    let typical = vec![
+        (ServiceId::Claude, ServiceState::default().apply(NOW - 60, Outcome::Fetched(claude))),
+        (
+            ServiceId::Codex,
+            ServiceState::default()
+                .apply(NOW - 900, Outcome::Fetched(codex))
+                .apply(NOW, Outcome::RateLimited { retry_after: Some(600) }),
+        ),
+        (ServiceId::Muse, ServiceState::default().apply(NOW, Outcome::NeedsLogin)),
+    ];
+    let others = vec![
+        (ServiceId::Claude, ServiceState::default().apply(NOW, Outcome::NoPlan)),
+        (
+            ServiceId::Codex,
+            ServiceState::default().apply(NOW, Outcome::Failed(Failure::new(FailureKind::Network, "x"))),
+        ),
+        (ServiceId::Muse, ServiceState::default()),
+        (ServiceId::Claude, fetched(42.0, 71.0).apply(NOW, Outcome::Expired)),
+    ];
+    let cases: [(&str, &[(ServiceId, ServiceState)], Language, bool, u32); 5] = [
+        ("ja, dark", &typical, Language::Ja, true, 96),
+        ("en, dark", &typical, Language::En, true, 96),
+        ("ja, light", &typical, Language::Ja, false, 96),
+        ("other states, ja", &others, Language::Ja, true, 96),
+        ("ja, dark, 150%", &typical, Language::Ja, true, 144),
+    ];
+    let mut text = GdiText::new().unwrap();
+    let drawn: Vec<(&str, Pixmap)> = cases
+        .iter()
+        .map(|(name, states, language, dark, dpi)| {
+            let shown = sections(states, &BarToggles::ALL, *language, NOW, &local);
+            (*name, render_popup(&shown, *dpi, *dark, &mut text))
+        })
+        .collect();
+    // 上の4つを2列に並べ、150% は下に置く。
+    let column = drawn[..4].iter().map(|(_, p)| p.width()).max().unwrap();
+    let row_height = |a: usize, b: usize| drawn[a].1.height().max(drawn[b].1.height()) + 30;
+    let width = (2 * (column + MARGIN) + MARGIN).max(drawn[4].1.width() + 2 * MARGIN);
+    let height = row_height(0, 1) + row_height(2, 3) + drawn[4].1.height() + 30 + MARGIN;
+    let mut sheet = Sheet::new(width, height);
+    let mut y = 0;
+    for (index, (name, pixmap)) in drawn.iter().enumerate() {
+        let x = if index == 1 || index == 3 { 2 * MARGIN + column } else { MARGIN };
+        sheet.caption(x, y + 8, name);
+        sheet.pixmap.draw_pixmap(x, y + 30, pixmap);
+        if index == 1 {
+            y += row_height(0, 1);
+        } else if index == 3 {
+            y += row_height(2, 3);
+        }
+    }
+    sheet.save(dir, "6-popup.png", 1);
+}
+
 #[test]
 #[ignore = "writes preview images to NORN_PREVIEW_DIR"]
 fn write_preview_images() {
@@ -242,6 +313,7 @@ fn write_preview_images() {
     states(&dir);
     dpi(&dir);
     horizontal(&dir);
+    popups(&dir);
 }
 
 #[test]

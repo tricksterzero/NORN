@@ -6,7 +6,7 @@ use std::time::{Duration, Instant};
 
 use windows::Win32::Foundation::{HINSTANCE, HWND};
 
-use crate::bar::{self, BarWindow};
+use crate::bar::{self, BarWindow, Notify};
 use crate::config::{BarToggles, TaskbarChoice};
 use crate::layout::{FontRole, Layout, Orientation, Rect, font_spec, layout};
 use crate::placement::{Surroundings, place};
@@ -129,9 +129,8 @@ fn needs_reading(reading: Option<(&Reading, Duration)>, window: Rect) -> bool {
 /// バーのウィンドウと、描くのに使うもの。UI のスレッドで作って使う。
 pub struct Display {
     instance: HINSTANCE,
-    /// バーの右クリックを知らせる常駐のウィンドウと、そのメッセージ。
-    host: HWND,
-    context_menu: u32,
+    /// バーのクリックを知らせる先。
+    notify: Notify,
     choice: TaskbarChoice,
     bars_shown: BarToggles,
     text: GdiText,
@@ -148,28 +147,26 @@ pub struct Display {
 }
 
 impl Display {
-    /// `notify` は、時計などの位置を読み終えたときに読み取りのスレッドから呼ぶ（UI のスレッドへ知らせる）。
-    /// バーが右クリックされたら、`host` に `context_menu` のメッセージを投げる。
+    /// `tray_read` は、時計などの位置を読み終えたときに読み取りのスレッドから呼ぶ（UI のスレッドへ知らせる）。
+    /// バーがクリックされたら、`notify` に知らせる。
     pub fn new(
         instance: HINSTANCE,
-        host: HWND,
-        context_menu: u32,
+        notify: Notify,
         choice: TaskbarChoice,
         bars_shown: BarToggles,
-        notify: Box<dyn Fn() + Send>,
+        tray_read: Box<dyn Fn() + Send>,
     ) -> Result<Display, String> {
         bar::register_class(instance)?;
         Ok(Display {
             instance,
-            host,
-            context_menu,
+            notify,
             choice,
             bars_shown,
             text: GdiText::new()?,
             bars: Vec::new(),
             drawn: HashMap::new(),
             monitors: HashMap::new(),
-            reader: TrayAreaReader::start(notify),
+            reader: TrayAreaReader::start(tray_read),
             readings: HashMap::new(),
             requested: HashSet::new(),
         })
@@ -282,7 +279,7 @@ impl Display {
             return Shown::Placed(rect);
         }
         if !has_bar {
-            match BarWindow::create(self.instance, taskbar, self.host, self.context_menu) {
+            match BarWindow::create(self.instance, taskbar, self.notify) {
                 Ok(bar) => self.bars.push(bar),
                 Err(message) => return Shown::Failed(message),
             }

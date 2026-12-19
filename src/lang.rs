@@ -4,9 +4,6 @@
 //! キーを足すと、両方の言語に書くまでコンパイルが通らない。
 //! サービスのラベル（CLD など）と使用率の数字は言語で変えないので、ここには置かない。
 
-// メニュー・ポップアップから使う前の文言と書き方があるので、使われていない警告を出さない。
-#![cfg_attr(not(test), allow(dead_code))]
-
 use windows::Win32::Globalization::GetUserDefaultUILanguage;
 
 use crate::time::LocalTime;
@@ -117,11 +114,31 @@ pub enum Text {
     SaveFailed,
     /// 設定: 設定の置き場所が決まらない。
     NoConfigFolder,
+    /// リセットまでの残り時間（`{}`）。リセットの日時に続けて出す。
+    ResetsIn,
+    /// 値を取得した日時（`{}`）。
+    FetchedAt,
+    /// モデル（`{}`）の週間枠。
+    ModelWeekly,
+    /// 状態: まだ1回も取得していない。
+    Fetching,
+    /// 状態: 問い合わせの回数の制限中。
+    RateLimited,
+    /// 状態: ログインの期限が切れ、更新を待っている。
+    RenewingSignIn,
+    /// 状態: CLI が見つからない。
+    NotInstalled,
+    /// 状態: 接続できない。
+    NetworkError,
+    /// 状態: サーバー・相手のプロセスがエラーを返した。
+    ServerError,
+    /// 状態: 応答の形が読めない。
+    ProtocolError,
 }
 
 /// 全てのキー（テストで使う）。
 #[cfg(test)]
-const ALL_TEXTS: [Text; 25] = [
+const ALL_TEXTS: [Text; 35] = [
     Text::Refresh,
     Text::Settings,
     Text::Exit,
@@ -147,6 +164,16 @@ const ALL_TEXTS: [Text; 25] = [
     Text::Cancel,
     Text::SaveFailed,
     Text::NoConfigFolder,
+    Text::ResetsIn,
+    Text::FetchedAt,
+    Text::ModelWeekly,
+    Text::Fetching,
+    Text::RateLimited,
+    Text::RenewingSignIn,
+    Text::NotInstalled,
+    Text::NetworkError,
+    Text::ServerError,
+    Text::ProtocolError,
 ];
 
 fn ja(key: Text) -> &'static str {
@@ -176,6 +203,16 @@ fn ja(key: Text) -> &'static str {
         Text::Cancel => "キャンセル",
         Text::SaveFailed => "設定を保存できませんでした: {}",
         Text::NoConfigFolder => "設定の置き場所が決まりません（環境変数 APPDATA がありません）",
+        Text::ResetsIn => "（あと {}）",
+        Text::FetchedAt => "{} に取得",
+        Text::ModelWeekly => "週間枠（{}）",
+        Text::Fetching => "取得中",
+        Text::RateLimited => "制限中",
+        Text::RenewingSignIn => "ログインを更新中",
+        Text::NotInstalled => "CLI が見つかりません",
+        Text::NetworkError => "接続できません",
+        Text::ServerError => "サーバーのエラー",
+        Text::ProtocolError => "応答を読めません",
     }
 }
 
@@ -206,6 +243,16 @@ fn en(key: Text) -> &'static str {
         Text::Cancel => "Cancel",
         Text::SaveFailed => "Could not save the settings: {}",
         Text::NoConfigFolder => "No folder for the settings (the APPDATA environment variable is not set)",
+        Text::ResetsIn => " (in {})",
+        Text::FetchedAt => "Updated {}",
+        Text::ModelWeekly => "Weekly ({})",
+        Text::Fetching => "Fetching",
+        Text::RateLimited => "Rate limited",
+        Text::RenewingSignIn => "Renewing sign-in",
+        Text::NotInstalled => "CLI not found",
+        Text::NetworkError => "Cannot connect",
+        Text::ServerError => "Server error",
+        Text::ProtocolError => "Unreadable response",
     }
 }
 
@@ -251,6 +298,16 @@ pub fn resets(language: Language, at: LocalTime, today: LocalTime) -> String {
 /// 前に取れた値の取得の日時（例: `14:40 時点`、`As of 14:40`）。
 pub fn as_of(language: Language, at: LocalTime, today: LocalTime) -> String {
     fill(text(language, Text::AsOf), &when(language, at, today))
+}
+
+/// 値を取得した日時（例: `14:40 に取得`、`Updated 14:40`）。
+pub fn fetched_at(language: Language, at: LocalTime, today: LocalTime) -> String {
+    fill(text(language, Text::FetchedAt), &when(language, at, today))
+}
+
+/// リセットまでの残り時間（秒）を、リセットの日時に続ける形（例: `（あと 1時間56分）`、` (in 1 h 56 min)`）。
+pub fn resets_in(language: Language, secs: u64) -> String {
+    fill(text(language, Text::ResetsIn), &duration(language, secs))
 }
 
 /// 残り時間（秒）の書き方。分は切り捨てる（例: `1時間56分`、`1 h 56 min`、`6日10時間`、`6 d 10 h`）。
@@ -321,6 +378,10 @@ mod tests {
         assert_eq!(resets(Language::En, local(1, 2, 5, 0, 0), today), "Resets Fri, Jan 2, 00:00");
         assert_eq!(as_of(Language::Ja, local(12, 19, 6, 8, 59), today), "08:59 時点");
         assert_eq!(as_of(Language::En, local(12, 18, 5, 23, 59), today), "As of Fri, Dec 18, 23:59");
+        assert_eq!(fetched_at(Language::Ja, local(12, 19, 6, 9, 0), today), "09:00 に取得");
+        assert_eq!(fetched_at(Language::En, local(12, 18, 5, 23, 59), today), "Updated Fri, Dec 18, 23:59");
+        assert_eq!(resets_in(Language::Ja, 116 * 60), "（あと 1時間56分）");
+        assert_eq!(resets_in(Language::En, 30), " (in < 1 min)");
     }
 
     #[test]

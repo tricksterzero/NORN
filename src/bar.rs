@@ -3,7 +3,8 @@
 //! 位置は `SetWindowPos`（親のクライアント座標）で決め、中身は位置を渡さない `UpdateLayeredWindow` で描く。
 //! 親はエクスプローラーのウィンドウなので、エクスプローラーが落ちると親と一緒に外から壊される。
 //! そのため壊れたかどうかは、このウィンドウ自身の `WM_NCDESTROY` で知る（HWND は使い回されうるので `IsWindow` に頼らない）。
-//! 右クリックは、メニューを出す常駐のウィンドウへ投げるだけにする（親のタスクバーへは流さない）。
+//! 右クリックと左クリックは、メニュー・ポップアップを出す常駐のウィンドウへ投げるだけにする（親のタスクバーへは流さない）。
+//! クリックでタスクバーを前面にしない（開いているポップアップが前面のまま、もう一度のクリックで閉じられるように）。
 
 use std::cell::Cell;
 use std::rc::Rc;
@@ -14,10 +15,10 @@ use windows::Win32::Graphics::Gdi::{
     CreateDIBSection, DIB_RGB_COLORS, DeleteDC, DeleteObject, SelectObject,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, DefWindowProcW, DestroyWindow, GWLP_USERDATA, GetWindowLongPtrW, HWND_TOP, PostMessageW,
-    RegisterClassExW, SW_HIDE, SWP_NOACTIVATE, SWP_SHOWWINDOW, SetWindowLongPtrW, SetWindowPos, ShowWindow, ULW_ALPHA,
-    UpdateLayeredWindow, WM_CONTEXTMENU, WM_NCDESTROY, WNDCLASSEXW, WS_CHILD, WS_CLIPSIBLINGS, WS_EX_LAYERED,
-    WS_EX_NOACTIVATE,
+    CreateWindowExW, DefWindowProcW, DestroyWindow, GWLP_USERDATA, GetWindowLongPtrW, HWND_TOP, MA_NOACTIVATE,
+    PostMessageW, RegisterClassExW, SW_HIDE, SWP_NOACTIVATE, SWP_SHOWWINDOW, SetWindowLongPtrW, SetWindowPos,
+    ShowWindow, ULW_ALPHA, UpdateLayeredWindow, WM_CONTEXTMENU, WM_LBUTTONUP, WM_MOUSEACTIVATE, WM_NCDESTROY,
+    WNDCLASSEXW, WS_CHILD, WS_CLIPSIBLINGS, WS_EX_LAYERED, WS_EX_NOACTIVATE,
 };
 use windows::core::{PCWSTR, w};
 
@@ -41,13 +42,20 @@ pub fn register_class(instance: HINSTANCE) -> Result<(), String> {
     Ok(())
 }
 
+/// バーのクリックを知らせる先: 常駐のウィンドウと、右クリック（`LPARAM` は `WM_CONTEXTMENU` と同じ画面の座標）・
+/// 左クリック（`WPARAM` はバーの HWND）のメッセージ。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Notify {
+    pub host: HWND,
+    pub context_menu: u32,
+    pub left_click: u32,
+}
+
 /// バーのウィンドウと、そのウィンドウプロシージャが共有するもの（`GWLP_USERDATA` に1つ置く）。
 struct Shared {
     /// ウィンドウがまだ壊れていないか。`WM_NCDESTROY` で false にする。
     alive: Cell<bool>,
-    /// 右クリックを知らせる常駐のウィンドウと、そのメッセージ。
-    host: HWND,
-    context_menu: u32,
+    notify: Notify,
 }
 
 /// タスクバーの子のレイヤードウィンドウ。作ったスレッドで使い、壊す。
@@ -58,9 +66,8 @@ pub struct BarWindow {
 }
 
 impl BarWindow {
-    /// `parent`（タスクバー）の子として、見えない状態で作る。右クリックされたら、`host` に
-    /// `context_menu` のメッセージを投げる（`LPARAM` は `WM_CONTEXTMENU` と同じ画面の座標）。
-    pub fn create(instance: HINSTANCE, parent: HWND, host: HWND, context_menu: u32) -> Result<BarWindow, String> {
+    /// `parent`（タスクバー）の子として、見えない状態で作る。クリックされたら `notify` に知らせる。
+    pub fn create(instance: HINSTANCE, parent: HWND, notify: Notify) -> Result<BarWindow, String> {
         let hwnd = unsafe {
             CreateWindowExW(
                 WS_EX_LAYERED | WS_EX_NOACTIVATE,
@@ -78,7 +85,7 @@ impl BarWindow {
             )
         }
         .map_err(|e| format!("CreateWindowExW: {e}"))?;
-        let shared = Rc::new(Shared { alive: Cell::new(true), host, context_menu });
+        let shared = Rc::new(Shared { alive: Cell::new(true), notify });
         // `WM_NCDESTROY` で取り戻す参照を1つ渡す。
         unsafe { SetWindowLongPtrW(hwnd, GWLP_USERDATA, Rc::into_raw(Rc::clone(&shared)) as isize) };
         Ok(BarWindow { hwnd, parent, shared })
@@ -122,7 +129,7 @@ impl Drop for BarWindow {
 }
 
 /// `pixmap`（premultiplied の BGRA）をレイヤードウィンドウの中身にする。位置は変えない。
-fn present(hwnd: HWND, pixmap: &Pixmap) -> Result<(), String> {
+pub fn present(hwnd: HWND, pixmap: &Pixmap) -> Result<(), String> {
     let (width, height) = (pixmap.width(), pixmap.height());
     let info = BITMAPINFO {
         bmiHeader: BITMAPINFOHEADER {
@@ -186,12 +193,26 @@ fn present(hwnd: HWND, pixmap: &Pixmap) -> Result<(), String> {
 
 unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
     let ptr = unsafe { GetWindowLongPtrW(hwnd, GWLP_USERDATA) } as *const Shared;
-    if msg == WM_CONTEXTMENU {
-        // 既定の処理に流すと親（タスクバー）へ送られ、タスクバーのメニューが出る。
-        if let Some(shared) = unsafe { ptr.as_ref() } {
-            let _ = unsafe { PostMessageW(Some(shared.host), shared.context_menu, WPARAM(0), lparam) };
+    match msg {
+        WM_CONTEXTMENU => {
+            // 既定の処理に流すと親（タスクバー）へ送られ、タスクバーのメニューが出る。
+            if let Some(shared) = unsafe { ptr.as_ref() } {
+                let notify = shared.notify;
+                let _ = unsafe { PostMessageW(Some(notify.host), notify.context_menu, WPARAM(0), lparam) };
+            }
+            return LRESULT(0);
         }
-        return LRESULT(0);
+        WM_LBUTTONUP => {
+            if let Some(shared) = unsafe { ptr.as_ref() } {
+                let notify = shared.notify;
+                let _ =
+                    unsafe { PostMessageW(Some(notify.host), notify.left_click, WPARAM(hwnd.0 as usize), LPARAM(0)) };
+            }
+            return LRESULT(0);
+        }
+        // 既定の処理は親（タスクバー）に尋ね、タスクバーが前面になる。
+        WM_MOUSEACTIVATE => return LRESULT(MA_NOACTIVATE as isize),
+        _ => {}
     }
     if msg == WM_NCDESTROY && !ptr.is_null() {
         unsafe { SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0) };
