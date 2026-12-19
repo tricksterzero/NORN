@@ -1,39 +1,37 @@
 //! NORN — Claude・Codex・Muse Code の使用量を Windows のタスクバーに表示する常駐アプリ。
 //!
-//! `--run` で常駐する（今は隠したウィンドウで取得の状態をコンソールへ書くだけ）。
+//! `--run` で常駐し、メインのタスクバーに使用量を表示する（取得の状態はコンソールにも書く）。
 //! サービスを指定すると、そのサービスの使用量を1回ずつ取得して表示する。
 
 mod args;
-// 描画の部分は、タスクバーへの埋め込みとつなぐまで、テストからだけ使う。
-#[cfg_attr(not(test), allow(dead_code))]
+mod bar;
 mod canvas;
 mod claude;
 mod codex;
+mod display;
 #[cfg(test)]
 mod gui_lock;
 mod host;
 mod http;
 mod idle;
-#[cfg_attr(not(test), allow(dead_code))]
 mod layout;
 mod mock;
 mod muse;
+mod placement;
 mod poller;
 #[cfg(test)]
 mod preview;
 mod process;
-#[cfg_attr(not(test), allow(dead_code))]
 mod render;
 mod report;
 mod rpc;
 mod state;
+mod taskbar;
 #[cfg(test)]
 mod test_dir;
-#[cfg_attr(not(test), allow(dead_code))]
 mod text;
 mod time;
 mod usage;
-#[cfg_attr(not(test), allow(dead_code))]
 mod view;
 
 use std::sync::mpsc;

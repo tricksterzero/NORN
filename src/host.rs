@@ -3,6 +3,7 @@
 //! 隠したウィンドウはメッセージ専用のウィンドウにしない（エクスプローラーの再起動で送られる
 //! `TaskbarCreated` はトップレベルのウィンドウにだけ届き、メッセージ専用のウィンドウには届かない）。
 //! 取得のスレッドは状態が変わると `WM_NORN_STATE` を投げるだけで、UI のスレッドは取得を待たない。
+//! 状態が変わるたびに、メインのタスクバーに埋め込んだバーを描き直す。
 
 use std::cell::RefCell;
 
@@ -15,6 +16,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
 };
 use windows::core::{PCWSTR, w};
 
+use crate::display::Display;
 use crate::poller::{self, Environment, Poller, Sources};
 use crate::{idle, report, time};
 
@@ -27,18 +29,31 @@ const CLASS_NAME: PCWSTR = w!("NORN.Host");
 /// 隠したウィンドウのコンテキスト。`GWLP_USERDATA` に置き、共有参照で取り出す。
 struct HostContext {
     poller: Poller,
-    /// 最後にコンソールへ書いた状態（同じ内容を繰り返し書かない）。
+    display: RefCell<Display>,
+    /// 最後にコンソールへ書いた状態と置き場所（同じ内容を繰り返し書かない）。
     last_report: RefCell<String>,
+    last_shown: RefCell<String>,
+}
+
+/// `text` が `last` と違えば、コンソールへ書いて覚える。
+fn print_if_changed(last: &RefCell<String>, text: String) {
+    let mut last = last.borrow_mut();
+    if *last != text {
+        println!("{text}");
+        *last = text;
+    }
 }
 
 impl HostContext {
-    /// 状態が前に書いたものと違えば、コンソールへ書く。
-    fn report(&self) {
-        let text = report::describe_all(&self.poller.snapshot(), time::now_unix());
-        let mut last = self.last_report.borrow_mut();
-        if *last != text {
-            println!("{text}");
-            *last = text;
+    /// 状態を描き直し、状態と置き場所が前に書いたものと違えば、コンソールへ書く。
+    fn update(&self) {
+        let states = self.poller.snapshot();
+        let now = time::now_unix();
+        print_if_changed(&self.last_report, report::describe_all(&states, now));
+        // 描き直しの途中で同じ処理に戻ってきたら、今回は描かない（次の更新で描く）。
+        if let Ok(mut display) = self.display.try_borrow_mut() {
+            let shown = display.refresh(&states, now);
+            print_if_changed(&self.last_shown, shown.to_string());
         }
     }
 }
@@ -80,6 +95,13 @@ pub fn run(sources: Sources, exit_after_secs: Option<u32>) -> Result<(), String>
     }
     .map_err(|e| format!("CreateWindowExW: {e}"))?;
 
+    let display = match Display::new(instance.into()) {
+        Ok(display) => display,
+        Err(message) => {
+            let _ = unsafe { DestroyWindow(hwnd) };
+            return Err(message);
+        }
+    };
     // HWND は Send でないので、値にして取得のスレッドへ渡す。
     let target = hwnd.0 as isize;
     let poller = Poller::start(
@@ -94,8 +116,17 @@ pub fn run(sources: Sources, exit_after_secs: Option<u32>) -> Result<(), String>
             tick: poller::TICK,
         },
     );
-    let context = Box::into_raw(Box::new(HostContext { poller, last_report: RefCell::new(String::new()) }));
-    unsafe { SetWindowLongPtrW(hwnd, GWLP_USERDATA, context as isize) };
+    let raw_context = Box::into_raw(Box::new(HostContext {
+        poller,
+        display: RefCell::new(display),
+        last_report: RefCell::new(String::new()),
+        last_shown: RefCell::new(String::new()),
+    }));
+    unsafe { SetWindowLongPtrW(hwnd, GWLP_USERDATA, raw_context as isize) };
+    // 取得を待たずに、未取得の状態で一度置く。
+    if let Some(context) = context(hwnd) {
+        context.update();
+    }
     if let Some(secs) = exit_after_secs {
         unsafe { SetTimer(Some(hwnd), TIMER_EXIT, exit_timer_ms(secs), None) };
     }
@@ -123,7 +154,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
     match msg {
         WM_NORN_STATE => {
             if let Some(context) = context(hwnd) {
-                context.report();
+                context.update();
             }
             LRESULT(0)
         }

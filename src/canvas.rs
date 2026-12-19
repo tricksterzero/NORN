@@ -60,6 +60,7 @@ impl Pixmap {
     }
 
     /// `(x, y)` のピクセル（BGRA、premultiplied）。範囲の外なら `None`。
+    #[cfg(test)]
     pub fn pixel(&self, x: i32, y: i32) -> Option<[u8; 4]> {
         if x < 0 || y < 0 || x >= self.width || y >= self.height {
             return None;
@@ -93,6 +94,7 @@ impl Pixmap {
     }
 
     /// 矩形を塗る（はみ出した部分は捨てる）。
+    #[cfg(test)]
     pub fn fill_rect(&mut self, rect: Rect, color: Rgba) {
         for y in rect.y.max(0)..rect.bottom().min(self.height) {
             for x in rect.x.max(0)..rect.right().min(self.width) {
