@@ -12,6 +12,11 @@ NORN の配布物（`NORN.exe` とそれを収めた zip）に含まれる、第
 | memchr | 2.8.4 | Unlicense OR MIT | Copyright (c) 2015 Andrew Gallant | https://github.com/BurntSushi/memchr |
 | serde_core | 1.0.230 | MIT OR Apache-2.0 | （LICENSE-MIT に著作権者の記載なし） | https://github.com/serde-rs/serde |
 | serde_json | 1.0.157 | MIT OR Apache-2.0 | （LICENSE-MIT に著作権者の記載なし） | https://github.com/serde-rs/json |
+| serde_spanned | 1.1.3 | MIT OR Apache-2.0 | Copyright (c) Individual contributors | https://github.com/toml-rs/toml |
+| toml | 1.2.3+spec-1.1.0 | MIT OR Apache-2.0 | Copyright (c) Individual contributors | https://github.com/toml-rs/toml |
+| toml_datetime | 1.1.3+spec-1.1.0 | MIT OR Apache-2.0 | Copyright (c) Individual contributors | https://github.com/toml-rs/toml |
+| toml_parser | 1.1.7+spec-1.1.0 | MIT OR Apache-2.0 | Copyright (c) Individual contributors | https://github.com/toml-rs/toml |
+| toml_writer | 1.2.0+spec-1.1.0 | MIT OR Apache-2.0 | Copyright (c) Individual contributors | https://github.com/toml-rs/toml |
 | windows | 0.101.0 | MIT OR Apache-2.0 | Copyright (c) Microsoft Corporation. | https://github.com/microsoft/windows-rs |
 | windows-collections | 0.101.0 | MIT OR Apache-2.0 | Copyright (c) Microsoft Corporation. | https://github.com/microsoft/windows-rs |
 | windows-core | 0.101.0 | MIT OR Apache-2.0 | Copyright (c) Microsoft Corporation. | https://github.com/microsoft/windows-rs |
@@ -23,6 +28,7 @@ NORN の配布物（`NORN.exe` とそれを収めた zip）に含まれる、第
 | windows-strings | 0.101.0 | MIT OR Apache-2.0 | Copyright (c) Microsoft Corporation. | https://github.com/microsoft/windows-rs |
 | windows-threading | 0.101.0 | MIT OR Apache-2.0 | Copyright (c) Microsoft Corporation. | https://github.com/microsoft/windows-rs |
 | windows-time | 0.101.0 | MIT OR Apache-2.0 | Copyright (c) Microsoft Corporation. | https://github.com/microsoft/windows-rs |
+| winnow | 1.0.5 | MIT | （LICENSE-MIT に著作権者の記載なし） | https://github.com/winnow-rs/winnow |
 | zmij | 1.0.23 | MIT | （LICENSE-MIT に著作権者の記載なし） | https://github.com/dtolnay/zmij |
 
 ## 2. Rust の標準ライブラリ

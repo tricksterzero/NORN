@@ -6,8 +6,8 @@ use std::time::{Duration, Instant};
 
 use windows::Win32::Foundation::{HINSTANCE, HWND};
 
-use crate::args::TaskbarChoice;
 use crate::bar::{self, BarWindow};
+use crate::config::{BarToggles, TaskbarChoice};
 use crate::layout::{FontRole, Layout, Orientation, Rect, font_spec, layout};
 use crate::placement::{Surroundings, place};
 use crate::poller::ServiceId;
@@ -16,7 +16,7 @@ use crate::state::ServiceState;
 use crate::taskbar::{self, Monitor, Taskbar};
 use crate::text::{GdiText, TextRaster};
 use crate::tray_area::{Failure, Reading, TrayAreaReader};
-use crate::view::{RowView, Toggles, row_view};
+use crate::view::{RowView, row_view};
 
 /// 1つのタスクバーで描き直した結果。
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -83,9 +83,9 @@ fn arrange(surroundings: &Surroundings, layout: &Layout) -> Option<Rect> {
     place(surroundings, length)
 }
 
-/// 表示する行（取得の順）。
-fn rows(states: &[(ServiceId, ServiceState)], toggles: Toggles, now: i64) -> Vec<RowView> {
-    states.iter().filter_map(|(id, state)| row_view(*id, state, toggles, now)).collect()
+/// 表示する行（取得の順）。2本とも off のサービスは行にしない。
+fn rows(states: &[(ServiceId, ServiceState)], bars: &BarToggles, now: i64) -> Vec<RowView> {
+    states.iter().filter_map(|(id, state)| row_view(*id, state, bars.of(*id), now)).collect()
 }
 
 /// 時計などの位置の読み取りを、今のタスクバーに使えるか。
@@ -130,6 +130,7 @@ fn needs_reading(reading: Option<(&Reading, Duration)>, window: Rect) -> bool {
 pub struct Display {
     instance: HINSTANCE,
     choice: TaskbarChoice,
+    bars_shown: BarToggles,
     text: GdiText,
     bars: Vec<BarWindow>,
     /// タスクバー（HWND の値）ごとの、最後に描いた内容。
@@ -145,11 +146,17 @@ pub struct Display {
 
 impl Display {
     /// `notify` は、時計などの位置を読み終えたときに読み取りのスレッドから呼ぶ（UI のスレッドへ知らせる）。
-    pub fn new(instance: HINSTANCE, choice: TaskbarChoice, notify: Box<dyn Fn() + Send>) -> Result<Display, String> {
+    pub fn new(
+        instance: HINSTANCE,
+        choice: TaskbarChoice,
+        bars_shown: BarToggles,
+        notify: Box<dyn Fn() + Send>,
+    ) -> Result<Display, String> {
         bar::register_class(instance)?;
         Ok(Display {
             instance,
             choice,
+            bars_shown,
             text: GdiText::new()?,
             bars: Vec::new(),
             drawn: HashMap::new(),
@@ -214,7 +221,7 @@ impl Display {
             return vec![format!("taskbar: none matches {:?}", self.choice)];
         }
         let dark = taskbar::is_dark();
-        let rows = rows(states, Toggles::ALL, now);
+        let rows = rows(states, &self.bars_shown, now);
         let theme = format!("theme: {}", if dark { "dark" } else { "light" });
         let placed = taskbars.iter().map(|taskbar| {
             let shown = self.show_on(taskbar.hwnd, &rows, dark);

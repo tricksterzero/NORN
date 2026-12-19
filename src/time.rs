@@ -10,6 +10,57 @@ pub fn local_clock() -> String {
     format!("{:02}:{:02}:{:02}", now.wHour, now.wMinute, now.wSecond)
 }
 
+/// 地方時の日時（分まで）。値の範囲は `new` で確かめる。
+#[cfg_attr(not(test), allow(dead_code))] // ポップアップの日時の表示で使う
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct LocalTime {
+    year: u16,
+    month: u16,
+    day: u16,
+    weekday: u16,
+    hour: u16,
+    minute: u16,
+}
+
+#[cfg_attr(not(test), allow(dead_code))]
+impl LocalTime {
+    /// 月は 1〜12、日は 1〜その月の日数、曜日は 0（日曜）〜6、時は 0〜23、分は 0〜59。範囲の外なら `None`。
+    pub fn new(year: u16, month: u16, day: u16, weekday: u16, hour: u16, minute: u16) -> Option<LocalTime> {
+        let valid = (1..=12).contains(&month)
+            && day >= 1
+            && i64::from(day) <= days_in_month(i64::from(year), i64::from(month))
+            && weekday <= 6
+            && hour <= 23
+            && minute <= 59;
+        valid.then_some(LocalTime { year, month, day, weekday, hour, minute })
+    }
+
+    pub fn month(self) -> u16 {
+        self.month
+    }
+
+    pub fn day(self) -> u16 {
+        self.day
+    }
+
+    /// 0（日曜）〜6（土曜）。
+    pub fn weekday(self) -> u16 {
+        self.weekday
+    }
+
+    pub fn hour(self) -> u16 {
+        self.hour
+    }
+
+    pub fn minute(self) -> u16 {
+        self.minute
+    }
+
+    pub fn same_day(self, other: LocalTime) -> bool {
+        (self.year, self.month, self.day) == (other.year, other.month, other.day)
+    }
+}
+
 /// 今の時刻（UNIX 時間の秒）。
 pub fn now_unix() -> i64 {
     match SystemTime::now().duration_since(UNIX_EPOCH) {
@@ -123,6 +174,28 @@ mod tests {
         assert_eq!(parse_rfc3339("1970-01-01T00:00:00Z"), Some(0));
         assert_eq!(parse_rfc3339("2024-02-29T00:00:00Z"), Some(1_709_164_800));
         assert_eq!(parse_rfc3339("2023-02-29T00:00:00Z"), None);
+    }
+
+    #[test]
+    fn local_time_ranges() {
+        assert!(LocalTime::new(2024, 2, 29, 4, 23, 59).is_some());
+        assert!(LocalTime::new(2026, 12, 31, 4, 0, 0).is_some());
+        for (month, day, weekday, hour, minute) in [
+            (0, 1, 0, 0, 0),
+            (13, 1, 0, 0, 0),
+            (2, 29, 0, 0, 0),
+            (4, 31, 0, 0, 0),
+            (1, 0, 0, 0, 0),
+            (1, 1, 7, 0, 0),
+            (1, 1, 0, 24, 0),
+            (1, 1, 0, 0, 60),
+        ] {
+            assert_eq!(
+                LocalTime::new(2026, month, day, weekday, hour, minute),
+                None,
+                "{month} {day} {weekday} {hour} {minute}"
+            );
+        }
     }
 
     #[test]

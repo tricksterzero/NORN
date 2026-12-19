@@ -19,7 +19,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
 };
 use windows::core::{PCWSTR, w};
 
-use crate::args::TaskbarChoice;
+use crate::config::{BarToggles, TaskbarChoice};
 use crate::display::Display;
 use crate::poller::{self, Environment, Poller, Sources};
 use crate::{idle, report, time};
@@ -101,11 +101,13 @@ fn exit_timer_ms(exit_after_secs: u32) -> u32 {
 
 /// 隠したウィンドウを作って取得を始め、ウィンドウが壊れるまでメッセージを回す。
 /// `fixed_interval_secs` は決まった取得の間隔（秒。模擬の取得で間隔を縮めるとき）。`None` なら操作の様子から決める。
+/// `taskbar` に表示し、`bars_shown` で表示するバーを選ぶ。
 pub fn run(
     sources: Sources,
     exit_after_secs: Option<u32>,
     fixed_interval_secs: Option<u32>,
     taskbar: TaskbarChoice,
+    bars_shown: BarToggles,
 ) -> Result<(), String> {
     let instance = unsafe { GetModuleHandleW(PCWSTR::null()) }.map_err(|e| format!("GetModuleHandleW: {e}"))?;
     let class = WNDCLASSEXW {
@@ -143,7 +145,7 @@ pub fn run(
         // ウィンドウが壊れた後は失敗するだけなので、結果は見ない。
         let _ = unsafe { PostMessageW(Some(HWND(target as _)), msg, WPARAM(0), LPARAM(0)) };
     };
-    let display = match Display::new(instance.into(), taskbar, Box::new(move || post(WM_NORN_TRAY))) {
+    let display = match Display::new(instance.into(), taskbar, bars_shown, Box::new(move || post(WM_NORN_TRAY))) {
         Ok(display) => display,
         Err(message) => {
             let _ = unsafe { DestroyWindow(hwnd) };

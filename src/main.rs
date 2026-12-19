@@ -8,12 +8,14 @@ mod bar;
 mod canvas;
 mod claude;
 mod codex;
+mod config;
 mod display;
 #[cfg(test)]
 mod gui_lock;
 mod host;
 mod http;
 mod idle;
+mod lang;
 mod layout;
 mod mock;
 mod muse;
@@ -35,6 +37,7 @@ mod tray_area;
 mod usage;
 mod view;
 
+use std::path::PathBuf;
 use std::sync::mpsc;
 use std::time::Duration;
 
@@ -95,12 +98,34 @@ fn fetch_once(services: &[ServiceId]) -> Result<(), String> {
     Ok(())
 }
 
+/// 設定ファイルを読み、読んだ場所・読めなかったところ・使う言語をコンソールへ書く。
+/// 設定フォルダが決まらなければ、既定値を使う。
+fn load_config(dir: Option<PathBuf>) -> config::Config {
+    let clock = time::local_clock();
+    let Some(path) = dir.or_else(config::default_dir).map(|dir| dir.join(config::FILE_NAME)) else {
+        println!("{clock} config: APPDATA is not set; using the defaults");
+        return config::Config::default();
+    };
+    let (config, warnings) = config::load(&path);
+    println!("{clock} config: {}", path.display());
+    for warning in warnings {
+        println!("{clock} config: {warning}");
+    }
+    let language = config.language.resolve(lang::ui_language());
+    println!("{clock} language: {language:?} ({})", config.language.as_str());
+    config
+}
+
 fn run(options: &RunOptions) -> Result<(), String> {
+    let config = load_config(options.config_dir.clone());
+    // 起動の引数で選んだタスクバーは、設定より優先する。
+    let taskbar = options.taskbar.clone().unwrap_or(config.taskbar);
     host::run(
         sources(&ALL_SERVICES, options.mock)?,
         options.exit_after_secs,
         options.mock_interval_secs,
-        options.taskbar.clone(),
+        taskbar,
+        config.bars,
     )
 }
 

@@ -1,5 +1,8 @@
 //! 起動の引数の解釈。
 
+use std::path::PathBuf;
+
+use crate::config::TaskbarChoice;
 use crate::poller::ServiceId;
 
 /// 起動のしかた。
@@ -13,17 +16,6 @@ pub enum Mode {
     ListTaskbars,
 }
 
-/// 表示するタスクバー。
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum TaskbarChoice {
-    /// メインのタスクバーだけ。
-    Main,
-    /// 全てのタスクバー。
-    All,
-    /// このモニターの識別子（`--list-taskbars` が出すもの）のタスクバー。
-    Monitor(String),
-}
-
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RunOptions {
     /// 実際の問い合わせを送らず、模擬の値を使う。
@@ -32,13 +24,16 @@ pub struct RunOptions {
     pub exit_after_secs: Option<u32>,
     /// 模擬の取得の間隔（秒。`MOCK_INTERVAL_SECS` の範囲）。操作の様子によらず、この間隔で取得する。`mock` のときだけ。
     pub mock_interval_secs: Option<u32>,
-    pub taskbar: TaskbarChoice,
+    /// 表示するタスクバー（モニターは `--list-taskbars` が出す識別子）。指定すれば設定より優先する（設定は書き換えない）。
+    pub taskbar: Option<TaskbarChoice>,
+    /// 設定フォルダ（空でない）。`None` なら既定のフォルダ。
+    pub config_dir: Option<PathBuf>,
 }
 
 /// `--mock-interval` に渡せる秒数。
 pub const MOCK_INTERVAL_SECS: std::ops::RangeInclusive<u32> = 5..=3600;
 
-pub const USAGE: &str = "usage:\n  NORN --run [--mock [--mock-interval <seconds>]] [--exit-after <seconds>] [--taskbar main|all|<monitor id>]   (stays resident)\n  NORN --list-taskbars                                                                                         (lists taskbars and monitor ids)\n  NORN [--claude] [--codex] [--muse]                                                                           (fetches each selected service once)";
+pub const USAGE: &str = "usage:\n  NORN --run [--mock [--mock-interval <seconds>]] [--exit-after <seconds>] [--taskbar main|all|<monitor id>] [--config-dir <folder>]   (stays resident)\n  NORN --list-taskbars                                                                                                                (lists taskbars and monitor ids)\n  NORN [--claude] [--codex] [--muse]                                                                                                  (fetches each selected service once)";
 
 /// 引数（プログラム名を除く）を解釈する。知らない引数・重複・組み合わせの誤りはエラーにする。
 pub fn parse(args: &[String]) -> Result<Mode, String> {
@@ -48,6 +43,7 @@ pub fn parse(args: &[String]) -> Result<Mode, String> {
     let mut exit_after_secs = None;
     let mut mock_interval_secs = None;
     let mut taskbar = None;
+    let mut config_dir = None;
     let mut list_taskbars = false;
     let mut iter = args.iter();
     while let Some(arg) = iter.next() {
@@ -89,15 +85,15 @@ pub fn parse(args: &[String]) -> Result<Mode, String> {
             }
             "--taskbar" if taskbar.is_none() => {
                 let value = iter.next().ok_or("--taskbar needs main, all or a monitor id")?;
-                taskbar = Some(match value.as_str() {
-                    "main" => TaskbarChoice::Main,
-                    "all" => TaskbarChoice::All,
-                    "" => return Err("--taskbar needs main, all or a monitor id".to_string()),
-                    id => TaskbarChoice::Monitor(id.to_string()),
-                });
+                taskbar = Some(TaskbarChoice::parse(value).ok_or("--taskbar needs main, all or a monitor id")?);
             }
+            "--config-dir" if config_dir.is_none() => match iter.next() {
+                Some(value) if !value.is_empty() => config_dir = Some(PathBuf::from(value)),
+                _ => return Err("--config-dir needs a folder".to_string()),
+            },
             "--list-taskbars" if !list_taskbars => list_taskbars = true,
-            "--run" | "--mock" | "--exit-after" | "--mock-interval" | "--taskbar" | "--list-taskbars" => {
+            "--run" | "--mock" | "--exit-after" | "--mock-interval" | "--taskbar" | "--config-dir"
+            | "--list-taskbars" => {
                 return Err(format!("{arg} is given twice"));
             }
             _ => return Err(format!("unknown argument: {arg}")),
@@ -109,6 +105,7 @@ pub fn parse(args: &[String]) -> Result<Mode, String> {
             || exit_after_secs.is_some()
             || mock_interval_secs.is_some()
             || taskbar.is_some()
+            || config_dir.is_some()
             || !services.is_empty()
         {
             return Err("--list-taskbars takes no other arguments".to_string());
@@ -122,11 +119,10 @@ pub fn parse(args: &[String]) -> Result<Mode, String> {
         if mock_interval_secs.is_some() && !mock {
             return Err("--mock-interval is only for --mock".to_string());
         }
-        let taskbar = taskbar.unwrap_or(TaskbarChoice::Main);
-        return Ok(Mode::Run(RunOptions { mock, exit_after_secs, mock_interval_secs, taskbar }));
+        return Ok(Mode::Run(RunOptions { mock, exit_after_secs, mock_interval_secs, taskbar, config_dir }));
     }
-    if mock || exit_after_secs.is_some() || mock_interval_secs.is_some() || taskbar.is_some() {
-        return Err("--mock, --mock-interval, --exit-after and --taskbar are only for --run".to_string());
+    if mock || exit_after_secs.is_some() || mock_interval_secs.is_some() || taskbar.is_some() || config_dir.is_some() {
+        return Err("--mock, --mock-interval, --exit-after, --taskbar and --config-dir are only for --run".to_string());
     }
     if services.is_empty() {
         return Err("nothing to do".to_string());
@@ -147,35 +143,23 @@ mod tests {
         assert_eq!(parse_str(&["--muse", "--claude"]), Ok(Mode::Once(vec![ServiceId::Muse, ServiceId::Claude])));
     }
 
+    const PLAIN_RUN: RunOptions =
+        RunOptions { mock: false, exit_after_secs: None, mock_interval_secs: None, taskbar: None, config_dir: None };
+
     #[test]
     fn run_options() {
-        let main = TaskbarChoice::Main;
-        assert_eq!(
-            parse_str(&["--run"]),
-            Ok(Mode::Run(RunOptions {
-                mock: false,
-                exit_after_secs: None,
-                mock_interval_secs: None,
-                taskbar: main.clone()
-            }))
-        );
+        assert_eq!(parse_str(&["--run"]), Ok(Mode::Run(PLAIN_RUN)));
         assert_eq!(
             parse_str(&["--mock", "--run", "--exit-after", "1"]),
-            Ok(Mode::Run(RunOptions {
-                mock: true,
-                exit_after_secs: Some(1),
-                mock_interval_secs: None,
-                taskbar: main.clone()
-            }))
+            Ok(Mode::Run(RunOptions { mock: true, exit_after_secs: Some(1), ..PLAIN_RUN }))
         );
         assert_eq!(
             parse_str(&["--run", "--exit-after", "4294967295"]),
-            Ok(Mode::Run(RunOptions {
-                mock: false,
-                exit_after_secs: Some(u32::MAX),
-                mock_interval_secs: None,
-                taskbar: main
-            }))
+            Ok(Mode::Run(RunOptions { exit_after_secs: Some(u32::MAX), ..PLAIN_RUN }))
+        );
+        assert_eq!(
+            parse_str(&["--run", "--config-dir", r"C:\tmp\norn test"]),
+            Ok(Mode::Run(RunOptions { config_dir: Some(PathBuf::from(r"C:\tmp\norn test")), ..PLAIN_RUN }))
         );
     }
 
@@ -204,9 +188,9 @@ mod tests {
             Ok(Mode::Run(options)) => Ok(options.taskbar),
             other => Err(format!("{other:?}")),
         };
-        assert_eq!(taskbar_of("main"), Ok(TaskbarChoice::Main));
-        assert_eq!(taskbar_of("all"), Ok(TaskbarChoice::All));
-        assert_eq!(taskbar_of(r"\\?\DISPLAY#X#1"), Ok(TaskbarChoice::Monitor(r"\\?\DISPLAY#X#1".to_string())));
+        assert_eq!(taskbar_of("main"), Ok(Some(TaskbarChoice::Main)));
+        assert_eq!(taskbar_of("all"), Ok(Some(TaskbarChoice::All)));
+        assert_eq!(taskbar_of(r"\\?\DISPLAY#X#1"), Ok(Some(TaskbarChoice::Monitor(r"\\?\DISPLAY#X#1".to_string()))));
         assert_eq!(parse_str(&["--list-taskbars"]), Ok(Mode::ListTaskbars));
     }
 
@@ -239,6 +223,11 @@ mod tests {
             &["--run", "--taskbar", "all", "--taskbar", "main"],
             &["--claude", "--taskbar", "all"],
             &["--list-taskbars", "--run"],
+            &["--list-taskbars", "--config-dir", "x"],
+            &["--run", "--config-dir"],
+            &["--run", "--config-dir", ""],
+            &["--run", "--config-dir", "a", "--config-dir", "b"],
+            &["--claude", "--config-dir", "x"],
             &["--list-taskbars", "--list-taskbars"],
             &["--claude", "--list-taskbars"],
             &["--help"],

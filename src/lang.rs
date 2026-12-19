@@ -1,0 +1,259 @@
+//! 表示の言語と、画面の文言の表。
+//!
+//! 文言は言語ごとの関数（`ja`・`en`）にまとめる。どちらも全てのキーを網羅する `match` なので、
+//! キーを足すと、両方の言語に書くまでコンパイルが通らない。
+//! サービスのラベル（CLD など）と使用率の数字は言語で変えないので、ここには置かない。
+
+// メニュー・ポップアップから使う前の文言と書き方があるので、使われていない警告を出さない。
+#![cfg_attr(not(test), allow(dead_code))]
+
+use windows::Win32::Globalization::GetUserDefaultUILanguage;
+
+use crate::time::LocalTime;
+
+/// 表示の言語。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Language {
+    Ja,
+    En,
+}
+
+/// 設定の言語。`Auto` は Windows の表示言語に合わせる。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LanguageSetting {
+    Auto,
+    Ja,
+    En,
+}
+
+/// LANGID の主言語の部分（下位 10 ビット）の、日本語の値（`LANG_JAPANESE`）。
+const PRIMARY_JAPANESE: u16 = 0x11;
+
+impl LanguageSetting {
+    /// 設定ファイルでの書き方（`auto`・`ja`・`en`）から作る。
+    pub fn parse(text: &str) -> Option<LanguageSetting> {
+        match text {
+            "auto" => Some(LanguageSetting::Auto),
+            "ja" => Some(LanguageSetting::Ja),
+            "en" => Some(LanguageSetting::En),
+            _ => None,
+        }
+    }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            LanguageSetting::Auto => "auto",
+            LanguageSetting::Ja => "ja",
+            LanguageSetting::En => "en",
+        }
+    }
+
+    /// 使う言語。`Auto` は、Windows の表示言語（`ui_language`、LANGID）が日本語なら日本語、それ以外は英語。
+    pub fn resolve(self, ui_language: u16) -> Language {
+        match self {
+            LanguageSetting::Ja => Language::Ja,
+            LanguageSetting::En => Language::En,
+            LanguageSetting::Auto if ui_language & 0x3ff == PRIMARY_JAPANESE => Language::Ja,
+            LanguageSetting::Auto => Language::En,
+        }
+    }
+}
+
+/// Windows の表示言語（LANGID）。
+pub fn ui_language() -> u16 {
+    unsafe { GetUserDefaultUILanguage() }
+}
+
+/// 画面の文言のキー。`{}` を含む文言は、`fill` で値を1つ埋めて使う。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Text {
+    /// メニュー: 今すぐ取得し直す。
+    Refresh,
+    /// メニュー: 設定のダイアログを開く。
+    Settings,
+    /// メニュー: 終わる。
+    Exit,
+    /// 状態: ログインが要る。
+    NeedsSignIn,
+    /// 状態: 使用量の枠のあるプランが無い。
+    NoPlan,
+    /// 今日の時刻（`{}`）にリセットする。
+    ResetsAtTime,
+    /// 今日でない日時（`{}`）にリセットする。
+    ResetsOnDate,
+    /// 前に取れた値の、取得した日時（`{}`）。
+    AsOf,
+}
+
+/// 全てのキー（テストで使う）。
+#[cfg(test)]
+const ALL_TEXTS: [Text; 8] = [
+    Text::Refresh,
+    Text::Settings,
+    Text::Exit,
+    Text::NeedsSignIn,
+    Text::NoPlan,
+    Text::ResetsAtTime,
+    Text::ResetsOnDate,
+    Text::AsOf,
+];
+
+fn ja(key: Text) -> &'static str {
+    match key {
+        Text::Refresh => "今すぐ更新",
+        Text::Settings => "設定...",
+        Text::Exit => "終了",
+        Text::NeedsSignIn => "要ログイン",
+        Text::NoPlan => "プランなし",
+        Text::ResetsAtTime => "{} にリセット",
+        Text::ResetsOnDate => "{} にリセット",
+        Text::AsOf => "{} 時点",
+    }
+}
+
+fn en(key: Text) -> &'static str {
+    match key {
+        Text::Refresh => "Refresh now",
+        Text::Settings => "Settings...",
+        Text::Exit => "Exit",
+        Text::NeedsSignIn => "Sign-in needed",
+        Text::NoPlan => "No plan",
+        Text::ResetsAtTime => "Resets at {}",
+        Text::ResetsOnDate => "Resets {}",
+        Text::AsOf => "As of {}",
+    }
+}
+
+/// キーの文言。
+pub fn text(language: Language, key: Text) -> &'static str {
+    match language {
+        Language::Ja => ja(key),
+        Language::En => en(key),
+    }
+}
+
+/// 文言の `{}` を `value` で埋める。
+pub fn fill(template: &str, value: &str) -> String {
+    template.replacen("{}", value, 1)
+}
+
+const JA_WEEKDAYS: [&str; 7] = ["日", "月", "火", "水", "木", "金", "土"];
+const EN_WEEKDAYS: [&str; 7] = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
+const EN_MONTHS: [&str; 12] = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+
+/// 日時の書き方。`today` と同じ日なら時刻だけ（`14:40`）、違う日なら日付と曜日も付ける
+/// （`12/21(日) 14:40`、`Sun, Dec 21, 14:40`）。
+fn when(language: Language, at: LocalTime, today: LocalTime) -> String {
+    let clock = format!("{:02}:{:02}", at.hour(), at.minute());
+    if at.same_day(today) {
+        return clock;
+    }
+    let weekday = usize::from(at.weekday());
+    match language {
+        Language::Ja => format!("{}/{}({}) {clock}", at.month(), at.day(), JA_WEEKDAYS[weekday]),
+        Language::En => {
+            format!("{}, {} {}, {clock}", EN_WEEKDAYS[weekday], EN_MONTHS[usize::from(at.month() - 1)], at.day())
+        }
+    }
+}
+
+/// リセットの日時（例: `14:40 にリセット`、`Resets at 14:40`、`12/21(日) 14:40 にリセット`）。
+pub fn resets(language: Language, at: LocalTime, today: LocalTime) -> String {
+    let key = if at.same_day(today) { Text::ResetsAtTime } else { Text::ResetsOnDate };
+    fill(text(language, key), &when(language, at, today))
+}
+
+/// 前に取れた値の取得の日時（例: `14:40 時点`、`As of 14:40`）。
+pub fn as_of(language: Language, at: LocalTime, today: LocalTime) -> String {
+    fill(text(language, Text::AsOf), &when(language, at, today))
+}
+
+/// 残り時間（秒）の書き方。分は切り捨てる（例: `1時間56分`、`1 h 56 min`、`6日10時間`、`6 d 10 h`）。
+pub fn duration(language: Language, secs: u64) -> String {
+    let minutes = secs / 60;
+    let (days, hours, minutes) = (minutes / 1440, minutes / 60 % 24, minutes % 60);
+    match language {
+        Language::Ja if days > 0 => format!("{days}日{hours}時間"),
+        Language::Ja if hours > 0 => format!("{hours}時間{minutes}分"),
+        Language::Ja if minutes > 0 => format!("{minutes}分"),
+        Language::Ja => "1分未満".to_string(),
+        Language::En if days > 0 => format!("{days} d {hours} h"),
+        Language::En if hours > 0 => format!("{hours} h {minutes} min"),
+        Language::En if minutes > 0 => format!("{minutes} min"),
+        Language::En => "< 1 min".to_string(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn local(month: u16, day: u16, weekday: u16, hour: u16, minute: u16) -> LocalTime {
+        LocalTime::new(2026, month, day, weekday, hour, minute).unwrap()
+    }
+
+    #[test]
+    fn every_text_is_written_in_both_languages() {
+        for key in ALL_TEXTS {
+            for language in [Language::Ja, Language::En] {
+                let written = text(language, key);
+                assert!(!written.trim().is_empty(), "{language:?} {key:?}");
+            }
+            // 値を埋める文言は、両方の言語で `{}` を1つだけ持つ。
+            let holes = |language| text(language, key).matches("{}").count();
+            assert_eq!(holes(Language::Ja), holes(Language::En), "{key:?}");
+            assert!(holes(Language::Ja) <= 1, "{key:?}");
+        }
+    }
+
+    #[test]
+    fn auto_follows_the_windows_display_language() {
+        // 0x0411 は日本語（日本）、0x0409 は英語（米国）、0x0804 は中国語（簡体字）。
+        assert_eq!(LanguageSetting::Auto.resolve(0x0411), Language::Ja);
+        assert_eq!(LanguageSetting::Auto.resolve(0x0409), Language::En);
+        assert_eq!(LanguageSetting::Auto.resolve(0x0804), Language::En);
+        assert_eq!(LanguageSetting::Auto.resolve(0), Language::En);
+        assert_eq!(LanguageSetting::Ja.resolve(0x0409), Language::Ja);
+        assert_eq!(LanguageSetting::En.resolve(0x0411), Language::En);
+    }
+
+    #[test]
+    fn setting_text() {
+        for setting in [LanguageSetting::Auto, LanguageSetting::Ja, LanguageSetting::En] {
+            assert_eq!(LanguageSetting::parse(setting.as_str()), Some(setting));
+        }
+        assert_eq!(LanguageSetting::parse("JA"), None);
+        assert_eq!(LanguageSetting::parse(""), None);
+    }
+
+    #[test]
+    fn reset_and_as_of_times() {
+        let today = local(12, 19, 6, 9, 5);
+        assert_eq!(resets(Language::Ja, local(12, 19, 6, 14, 40), today), "14:40 にリセット");
+        assert_eq!(resets(Language::En, local(12, 19, 6, 14, 40), today), "Resets at 14:40");
+        assert_eq!(resets(Language::Ja, local(12, 21, 1, 4, 5), today), "12/21(月) 04:05 にリセット");
+        assert_eq!(resets(Language::En, local(12, 21, 1, 4, 5), today), "Resets Mon, Dec 21, 04:05");
+        assert_eq!(resets(Language::En, local(1, 2, 5, 0, 0), today), "Resets Fri, Jan 2, 00:00");
+        assert_eq!(as_of(Language::Ja, local(12, 19, 6, 8, 59), today), "08:59 時点");
+        assert_eq!(as_of(Language::En, local(12, 18, 5, 23, 59), today), "As of Fri, Dec 18, 23:59");
+    }
+
+    #[test]
+    fn durations() {
+        let cases = [
+            (0, "1分未満", "< 1 min"),
+            (59, "1分未満", "< 1 min"),
+            (60, "1分", "1 min"),
+            (3599, "59分", "59 min"),
+            (3600, "1時間0分", "1 h 0 min"),
+            (116 * 60 + 59, "1時間56分", "1 h 56 min"),
+            (86_399, "23時間59分", "23 h 59 min"),
+            (86_400, "1日0時間", "1 d 0 h"),
+            (9254 * 60, "6日10時間", "6 d 10 h"),
+        ];
+        for (secs, ja, en) in cases {
+            assert_eq!(duration(Language::Ja, secs), ja, "{secs}");
+            assert_eq!(duration(Language::En, secs), en, "{secs}");
+        }
+    }
+}
