@@ -1,0 +1,20 @@
+// リソースの ID。build.rs がここから Rust の定数（OUT_DIR/resource_ids.rs）を作る。
+// 「#define 名前 数」の形だけを書く。
+#define IDD_SETTINGS 100
+#define IDC_BARS_GROUP 1001
+#define IDC_CLAUDE_LABEL 1002
+#define IDC_CLAUDE_FIVE_HOUR 1003
+#define IDC_CLAUDE_WEEKLY 1004
+#define IDC_CODEX_LABEL 1005
+#define IDC_CODEX_FIVE_HOUR 1006
+#define IDC_CODEX_WEEKLY 1007
+#define IDC_MUSE_LABEL 1008
+#define IDC_MUSE_FIVE_HOUR 1009
+#define IDC_MUSE_WEEKLY 1010
+#define IDC_TASKBAR_LABEL 1011
+#define IDC_TASKBAR 1012
+#define IDC_LANGUAGE_LABEL 1013
+#define IDC_LANGUAGE 1014
+#define IDC_AUTOSTART 1015
+#define IDC_CHECK_UPDATES 1016
+#define IDC_ERROR 1017

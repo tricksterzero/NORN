@@ -231,7 +231,6 @@ pub fn load(path: &Path) -> (Config, Vec<String>) {
 
 /// 設定ファイルに書く。フォルダが無ければ作る。別名のファイルに書いてから置き換えるので、
 /// 途中で失敗しても前の設定ファイルは壊れない。
-#[cfg_attr(not(test), allow(dead_code))] // 設定のダイアログから使う
 pub fn save(path: &Path, config: &Config) -> io::Result<()> {
     let Some(name) = path.file_name() else {
         return Err(io::Error::new(io::ErrorKind::InvalidInput, format!("not a file path: {}", path.display())));

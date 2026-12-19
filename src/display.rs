@@ -175,6 +175,12 @@ impl Display {
         })
     }
 
+    /// 表示するタスクバーとバーを変える（変わったところは次の `refresh` で描き直す）。
+    pub fn configure(&mut self, choice: TaskbarChoice, bars_shown: BarToggles) {
+        self.choice = choice;
+        self.bars_shown = bars_shown;
+    }
+
     /// エクスプローラーが再起動した。HWND の値は使い回されうるので、タスクバーについて覚えたことを捨てる。
     pub fn forget_taskbars(&mut self) {
         self.bars.clear();

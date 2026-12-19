@@ -28,6 +28,7 @@ mod process;
 mod render;
 mod report;
 mod rpc;
+mod settings;
 mod state;
 mod taskbar;
 #[cfg(test)]
@@ -101,13 +102,13 @@ fn fetch_once(services: &[ServiceId]) -> Result<(), String> {
 
 /// 設定ファイルを読み、読んだ場所・読めなかったところ・使う言語をコンソールへ書く。
 /// 設定フォルダが決まらなければ、既定値を使う。
-fn load_config(dir: Option<PathBuf>) -> (config::Config, lang::Language) {
+fn load_config(dir: Option<PathBuf>) -> (config::Config, Option<PathBuf>, lang::Language) {
     let clock = time::local_clock();
     let Some(path) = dir.or_else(config::default_dir).map(|dir| dir.join(config::FILE_NAME)) else {
         println!("{clock} config: APPDATA is not set; using the defaults");
         let config = config::Config::default();
         let language = config.language.resolve(lang::ui_language());
-        return (config, language);
+        return (config, None, language);
     };
     let (config, warnings) = config::load(&path);
     println!("{clock} config: {}", path.display());
@@ -116,19 +117,19 @@ fn load_config(dir: Option<PathBuf>) -> (config::Config, lang::Language) {
     }
     let language = config.language.resolve(lang::ui_language());
     println!("{clock} language: {language:?} ({})", config.language.as_str());
-    (config, language)
+    (config, Some(path), language)
 }
 
 fn run(options: &RunOptions) -> Result<(), String> {
-    let (config, language) = load_config(options.config_dir.clone());
-    // 起動の引数で選んだタスクバーは、設定より優先する。
-    let taskbar = options.taskbar.clone().unwrap_or(config.taskbar);
+    let (config, config_path, language) = load_config(options.config_dir.clone());
     host::run(
         sources(&ALL_SERVICES, options.mock)?,
         options.exit_after_secs,
         options.mock_interval_secs,
-        taskbar,
-        config.bars,
+        config,
+        config_path,
+        // 起動の引数で選んだタスクバーは、設定より優先する（設定ファイルは書き換えない）。
+        options.taskbar.clone(),
         language,
     )
 }

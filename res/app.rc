@@ -1,6 +1,11 @@
-// このファイルは UTF-8
+// このファイルと読み込むファイルは UTF-8
 #pragma code_page(65001)
+#include <windows.h>
+#include "resource.h"
 
-// アプリケーションマニフェスト（Per-Monitor V2・Windows 10/11・asInvoker）。
+// アプリケーションマニフェスト（Common Controls v6・Per-Monitor V2・Windows 10/11・asInvoker）。
 // ID 1 = CREATEPROCESS_MANIFEST_RESOURCE_ID、型 24 = RT_MANIFEST。
 1 24 "app.manifest"
+
+// 設定のダイアログ
+#include "settings.rc"

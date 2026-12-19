@@ -9,8 +9,8 @@ use std::cell::Cell;
 
 use windows::Win32::Foundation::{HWND, LPARAM, POINT, WPARAM};
 use windows::Win32::UI::WindowsAndMessaging::{
-    AppendMenuW, CreatePopupMenu, DestroyMenu, EndMenu, MF_GRAYED, MF_SEPARATOR, MF_STRING, PostMessageW,
-    SetForegroundWindow, TPM_NONOTIFY, TPM_RETURNCMD, TPM_RIGHTBUTTON, TrackPopupMenu, WM_NULL,
+    AppendMenuW, CreatePopupMenu, DestroyMenu, EndMenu, MF_SEPARATOR, MF_STRING, PostMessageW, SetForegroundWindow,
+    TPM_NONOTIFY, TPM_RETURNCMD, TPM_RIGHTBUTTON, TrackPopupMenu, WM_NULL,
 };
 use windows::core::PCWSTR;
 
@@ -20,6 +20,7 @@ use crate::lang::{Language, Text, text};
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Command {
     Refresh,
+    Settings,
     Exit,
 }
 
@@ -27,10 +28,11 @@ const ID_REFRESH: u32 = 1;
 const ID_SETTINGS: u32 = 2;
 const ID_EXIT: u32 = 3;
 
-/// `TrackPopupMenu` が返した項目の ID の操作。0（選ばずに閉じた）と、まだ操作の無い項目は `None`。
+/// `TrackPopupMenu` が返した項目の ID の操作。0（選ばずに閉じた）は `None`。
 fn command_of(id: i32) -> Option<Command> {
     match u32::try_from(id).ok()? {
         ID_REFRESH => Some(Command::Refresh),
+        ID_SETTINGS => Some(Command::Settings),
         ID_EXIT => Some(Command::Exit),
         _ => None,
     }
@@ -75,15 +77,13 @@ impl Drop for OpenGuard<'_> {
 }
 
 /// 項目を足す。
-fn append(menu: windows::Win32::UI::WindowsAndMessaging::HMENU, id: u32, label: &str, grayed: bool) {
+fn append(menu: windows::Win32::UI::WindowsAndMessaging::HMENU, id: u32, label: &str) {
     let wide: Vec<u16> = label.encode_utf16().chain(std::iter::once(0)).collect();
-    let flags = if grayed { MF_STRING | MF_GRAYED } else { MF_STRING };
-    let _ = unsafe { AppendMenuW(menu, flags, id as usize, PCWSTR(wide.as_ptr())) };
+    let _ = unsafe { AppendMenuW(menu, MF_STRING, id as usize, PCWSTR(wide.as_ptr())) };
 }
 
 /// `owner`（表示していないトップレベルのウィンドウ）のメニューを、画面の `point` に出して選ばせる。
 /// 選ばれた操作を返す。開いている間は新しく開かず `None`。終了の要求で閉じたときも `None`。
-/// 設定のダイアログはまだ無いので、「設定...」は選べない形で出す。
 pub fn track(owner: HWND, state: &ModalState, language: Language, point: POINT) -> Option<Command> {
     if state.open.get() || state.exit_pending.get() {
         return None;
@@ -91,10 +91,10 @@ pub fn track(owner: HWND, state: &ModalState, language: Language, point: POINT) 
     state.open.set(true);
     let _guard = OpenGuard(&state.open);
     let menu = unsafe { CreatePopupMenu() }.ok()?;
-    append(menu, ID_REFRESH, text(language, Text::Refresh), false);
-    append(menu, ID_SETTINGS, text(language, Text::Settings), true);
+    append(menu, ID_REFRESH, text(language, Text::Refresh));
+    append(menu, ID_SETTINGS, text(language, Text::Settings));
     let _ = unsafe { AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null()) };
-    append(menu, ID_EXIT, text(language, Text::Exit), false);
+    append(menu, ID_EXIT, text(language, Text::Exit));
     // メニューの外をクリックしたときに閉じるように、持ち主を前に出す（クリックした直後なので許される）。
     let _ = unsafe { SetForegroundWindow(owner) };
     let id = unsafe {
@@ -125,7 +125,7 @@ mod tests {
         assert_eq!(command_of(0), None);
         assert_eq!(command_of(ID_REFRESH as i32), Some(Command::Refresh));
         assert_eq!(command_of(ID_EXIT as i32), Some(Command::Exit));
-        assert_eq!(command_of(ID_SETTINGS as i32), None);
+        assert_eq!(command_of(ID_SETTINGS as i32), Some(Command::Settings));
         assert_eq!(command_of(-1), None);
     }
 

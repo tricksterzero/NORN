@@ -83,11 +83,45 @@ pub enum Text {
     ResetsOnDate,
     /// 前に取れた値の、取得した日時（`{}`）。
     AsOf,
+    /// 設定のダイアログ: 題名。
+    SettingsTitle,
+    /// 設定: 表示するバーの枠の見出し。
+    BarsGroup,
+    /// 設定: 5時間枠のバー。
+    FiveHour,
+    /// 設定: 週間枠のバー。
+    Weekly,
+    /// 設定: 表示するタスクバーの見出し。
+    TaskbarLabel,
+    /// 設定: メインのタスクバーだけ。
+    TaskbarMain,
+    /// 設定: 全てのタスクバー。
+    TaskbarAll,
+    /// 設定: このモニター（`{}` に説明と名前）のタスクバー。
+    TaskbarMonitor,
+    /// 設定: つながっていないモニター（`{}` に識別子）。
+    TaskbarDisconnected,
+    /// 設定: 表示の言語の見出し。
+    LanguageLabel,
+    /// 設定: Windows の表示言語に合わせる。
+    LanguageAuto,
+    /// 設定: Windows の起動時に起動する。
+    Autostart,
+    /// 設定: 新しいバージョンを確かめる。
+    CheckUpdates,
+    /// 設定: OK のボタン。
+    Ok,
+    /// 設定: キャンセルのボタン。
+    Cancel,
+    /// 設定: 保存に失敗した（`{}` に理由）。
+    SaveFailed,
+    /// 設定: 設定の置き場所が決まらない。
+    NoConfigFolder,
 }
 
 /// 全てのキー（テストで使う）。
 #[cfg(test)]
-const ALL_TEXTS: [Text; 8] = [
+const ALL_TEXTS: [Text; 25] = [
     Text::Refresh,
     Text::Settings,
     Text::Exit,
@@ -96,6 +130,23 @@ const ALL_TEXTS: [Text; 8] = [
     Text::ResetsAtTime,
     Text::ResetsOnDate,
     Text::AsOf,
+    Text::SettingsTitle,
+    Text::BarsGroup,
+    Text::FiveHour,
+    Text::Weekly,
+    Text::TaskbarLabel,
+    Text::TaskbarMain,
+    Text::TaskbarAll,
+    Text::TaskbarMonitor,
+    Text::TaskbarDisconnected,
+    Text::LanguageLabel,
+    Text::LanguageAuto,
+    Text::Autostart,
+    Text::CheckUpdates,
+    Text::Ok,
+    Text::Cancel,
+    Text::SaveFailed,
+    Text::NoConfigFolder,
 ];
 
 fn ja(key: Text) -> &'static str {
@@ -108,6 +159,23 @@ fn ja(key: Text) -> &'static str {
         Text::ResetsAtTime => "{} にリセット",
         Text::ResetsOnDate => "{} にリセット",
         Text::AsOf => "{} 時点",
+        Text::SettingsTitle => "NORN の設定",
+        Text::BarsGroup => "表示するバー",
+        Text::FiveHour => "5時間枠",
+        Text::Weekly => "週間枠",
+        Text::TaskbarLabel => "表示するタスクバー(&T)",
+        Text::TaskbarMain => "メインのタスクバーだけ",
+        Text::TaskbarAll => "全てのタスクバー",
+        Text::TaskbarMonitor => "モニター: {}",
+        Text::TaskbarDisconnected => "未接続のモニター: {}",
+        Text::LanguageLabel => "表示の言語(&L)",
+        Text::LanguageAuto => "自動（Windows に合わせる）",
+        Text::Autostart => "Windows の起動時に起動する(&S)",
+        Text::CheckUpdates => "新しいバージョンを確認する(&U)",
+        Text::Ok => "OK",
+        Text::Cancel => "キャンセル",
+        Text::SaveFailed => "設定を保存できませんでした: {}",
+        Text::NoConfigFolder => "設定の置き場所が決まりません（環境変数 APPDATA がありません）",
     }
 }
 
@@ -121,6 +189,23 @@ fn en(key: Text) -> &'static str {
         Text::ResetsAtTime => "Resets at {}",
         Text::ResetsOnDate => "Resets {}",
         Text::AsOf => "As of {}",
+        Text::SettingsTitle => "NORN Settings",
+        Text::BarsGroup => "Bars to show",
+        Text::FiveHour => "5-hour",
+        Text::Weekly => "Weekly",
+        Text::TaskbarLabel => "&Taskbar",
+        Text::TaskbarMain => "Main taskbar only",
+        Text::TaskbarAll => "All taskbars",
+        Text::TaskbarMonitor => "Monitor: {}",
+        Text::TaskbarDisconnected => "Disconnected monitor: {}",
+        Text::LanguageLabel => "&Language",
+        Text::LanguageAuto => "Automatic (same as Windows)",
+        Text::Autostart => "&Start with Windows",
+        Text::CheckUpdates => "Check for &updates",
+        Text::Ok => "OK",
+        Text::Cancel => "Cancel",
+        Text::SaveFailed => "Could not save the settings: {}",
+        Text::NoConfigFolder => "No folder for the settings (the APPDATA environment variable is not set)",
     }
 }
 

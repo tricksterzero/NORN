@@ -9,8 +9,11 @@
 //! 2 秒ごとに見直し、変わったときだけ描き直す。エクスプローラーの再起動は `TaskbarCreated` で知る。
 //! バーの右クリックで、このウィンドウがメニューを出す。メニューの間に届いた閉じる要求（`WM_CLOSE`・
 //! `--exit-after` のタイマー）は、メニューを閉じてから、メニューを出した処理が戻った後にウィンドウを壊す。
+//! 設定のダイアログ（モードレス）はこのウィンドウのコンテキストが持ち、閉じる要求（`WM_NORN_SETTINGS_CLOSED`）を
+//! 受けて壊す。このウィンドウが壊れるときも、コンテキストと一緒に壊れる。
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
+use std::path::PathBuf;
 
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, WPARAM};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
@@ -21,11 +24,13 @@ use windows::Win32::UI::WindowsAndMessaging::{
 };
 use windows::core::{PCWSTR, w};
 
-use crate::config::{BarToggles, TaskbarChoice};
+use crate::config::{self, Config, TaskbarChoice};
 use crate::display::Display;
-use crate::lang::Language;
+use crate::lang::{self, Language, Text, fill, text};
 use crate::menu::{self, Command, ModalState};
 use crate::poller::{self, Environment, Poller, Sources};
+use crate::settings::{self, SettingsWindow};
+use crate::taskbar::{self, Monitor};
 use crate::{idle, report, time};
 
 /// 取得の状態が変わった（取得のスレッドから投げる）。
@@ -34,6 +39,8 @@ pub const WM_NORN_STATE: u32 = WM_APP + 1;
 const WM_NORN_TRAY: u32 = WM_APP + 2;
 /// バーが右クリックされた（バーのウィンドウから投げる。`LPARAM` は画面の座標）。
 const WM_NORN_MENU: u32 = WM_APP + 3;
+/// 設定のダイアログを閉じる（ダイアログの OK・キャンセルなどから投げる）。
+const WM_NORN_SETTINGS_CLOSED: u32 = WM_APP + 4;
 /// `--exit-after` のタイマー。
 const TIMER_EXIT: usize = 1;
 /// タスクバーの様子（大きさ・向き・ほかのアプリの子ウィンドウ・DPI・明暗）を見直すタイマー。
@@ -51,10 +58,18 @@ struct HostContext {
     last_shown: RefCell<String>,
     /// エクスプローラーがタスクバーを作り直したときに送るメッセージ（`RegisterWindowMessageW` の値）。
     taskbar_created: u32,
-    /// メニューの文言の言語。
-    language: Language,
+    /// 設定ファイルの設定（起動の引数で上書きする前のもの。設定のダイアログはこれを開き、OK で置き換える）。
+    config: RefCell<Config>,
+    /// 設定ファイルの場所。決まらなければ（`APPDATA` が無い）`None` で、保存できない。
+    config_path: Option<PathBuf>,
+    /// 起動の引数で選んだタスクバー（設定より優先する。設定のダイアログで OK を押すと外す）。
+    taskbar_override: RefCell<Option<TaskbarChoice>>,
+    /// メニューとダイアログの文言の言語。
+    language: Cell<Language>,
     /// 右クリックのメニューの状態。
     modal: ModalState,
+    /// 開いている設定のダイアログ。
+    settings: RefCell<Option<SettingsWindow>>,
 }
 
 /// `text` が `last` と違えば、コンソールへ書いて覚える。
@@ -79,6 +94,10 @@ impl HostContext {
         let now = time::now_unix();
         // 描き直しの途中で同じ処理に戻ってきたら、今回は描かない（次の見直しで描く）。
         if let Ok(mut display) = self.display.try_borrow_mut() {
+            let config = self.config.borrow();
+            let choice = self.taskbar_override.borrow().clone().unwrap_or_else(|| config.taskbar.clone());
+            display.configure(choice, config.bars);
+            drop(config);
             let shown = display.refresh(&states, now);
             print_if_changed(&self.last_shown, shown.join("\n"));
         }
@@ -105,7 +124,7 @@ impl HostContext {
 
     /// 右クリックのメニューを `point` に出し、選ばれた操作をする。
     fn show_menu(&self, hwnd: HWND, point: POINT) {
-        let command = menu::track(hwnd, &self.modal, self.language, point);
+        let command = menu::track(hwnd, &self.modal, self.language.get(), point);
         if self.modal.exit_pending() {
             // メニューの間に閉じる要求が来た。メニューは閉じたので、改めて閉じる。
             post_close(hwnd);
@@ -116,9 +135,59 @@ impl HostContext {
                 println!("{} refresh requested", time::local_clock());
                 self.poller.refresh();
             }
+            Some(Command::Settings) => self.open_settings(hwnd, point),
             Some(Command::Exit) => post_close(hwnd),
             None => {}
         }
+    }
+
+    /// 設定のダイアログを `point` のあるモニターに開く。開いていれば前に出す。
+    fn open_settings(&self, hwnd: HWND, point: POINT) {
+        if let Some(window) = self.settings.borrow().as_ref() {
+            window.bring_to_front();
+            return;
+        }
+        let monitors: Vec<Monitor> =
+            taskbar::all_taskbars().into_iter().filter_map(|taskbar| taskbar.monitor).collect();
+        // HWND は値にして持つ（ダイアログより先にこのウィンドウが壊れても、`context` が `None` を返すだけ）。
+        let target = hwnd.0 as isize;
+        let created = SettingsWindow::create(
+            self.config.borrow().clone(),
+            &monitors,
+            self.language.get(),
+            point,
+            Box::new(move |config| apply_settings(HWND(target as _), config)),
+            Box::new(move || {
+                let _ = unsafe { PostMessageW(Some(HWND(target as _)), WM_NORN_SETTINGS_CLOSED, WPARAM(0), LPARAM(0)) };
+            }),
+        );
+        match created {
+            Ok(window) => *self.settings.borrow_mut() = Some(window),
+            Err(message) => println!("{} settings: {message}", time::local_clock()),
+        }
+    }
+
+    /// 設定のダイアログの OK: 保存してから反映する。保存できなければ反映せず、ダイアログに出す文を返す。
+    fn apply_settings(&self, config: Config) -> Result<(), String> {
+        let language = self.language.get();
+        let Some(path) = &self.config_path else {
+            return Err(text(language, Text::NoConfigFolder).to_string());
+        };
+        config::save(path, &config).map_err(|error| fill(text(language, Text::SaveFailed), &error.to_string()))?;
+        println!("{} settings saved: {}", time::local_clock(), path.display());
+        self.language.set(config.language.resolve(lang::ui_language()));
+        *self.taskbar_override.borrow_mut() = None;
+        *self.config.borrow_mut() = config;
+        self.follow();
+        Ok(())
+    }
+}
+
+/// 設定のダイアログの OK（`hwnd` は常駐のウィンドウ）。
+fn apply_settings(hwnd: HWND, config: Config) -> Result<(), String> {
+    match context(hwnd) {
+        Some(context) => context.apply_settings(config),
+        None => Err("NORN is closing".to_string()),
     }
 }
 
@@ -147,13 +216,15 @@ fn exit_timer_ms(exit_after_secs: u32) -> u32 {
 
 /// 隠したウィンドウを作って取得を始め、ウィンドウが壊れるまでメッセージを回す。
 /// `fixed_interval_secs` は決まった取得の間隔（秒。模擬の取得で間隔を縮めるとき）。`None` なら操作の様子から決める。
-/// `taskbar` に表示し、`bars_shown` で表示するバーを選ぶ。メニューは `language` で出す。
+/// `config` は設定ファイルの設定で、`config_path` はその場所（決まらなければ `None` で、保存できない）。
+/// `taskbar_override` は起動の引数で選んだタスクバーで、設定より優先する。メニューとダイアログは `language` で出す。
 pub fn run(
     sources: Sources,
     exit_after_secs: Option<u32>,
     fixed_interval_secs: Option<u32>,
-    taskbar: TaskbarChoice,
-    bars_shown: BarToggles,
+    config: Config,
+    config_path: Option<PathBuf>,
+    taskbar_override: Option<TaskbarChoice>,
     language: Language,
 ) -> Result<(), String> {
     let instance = unsafe { GetModuleHandleW(PCWSTR::null()) }.map_err(|e| format!("GetModuleHandleW: {e}"))?;
@@ -196,8 +267,8 @@ pub fn run(
         instance.into(),
         hwnd,
         WM_NORN_MENU,
-        taskbar,
-        bars_shown,
+        taskbar_override.clone().unwrap_or_else(|| config.taskbar.clone()),
+        config.bars,
         Box::new(move || post(WM_NORN_TRAY)),
     ) {
         Ok(display) => display,
@@ -222,8 +293,12 @@ pub fn run(
         last_report: RefCell::new(String::new()),
         last_shown: RefCell::new(String::new()),
         taskbar_created: unsafe { RegisterWindowMessageW(w!("TaskbarCreated")) },
-        language,
+        config: RefCell::new(config),
+        config_path,
+        taskbar_override: RefCell::new(taskbar_override),
+        language: Cell::new(language),
         modal: ModalState::default(),
+        settings: RefCell::new(None),
     }));
     unsafe { SetWindowLongPtrW(hwnd, GWLP_USERDATA, raw_context as isize) };
     // 取得を待たずに、未取得の状態で一度置く。
@@ -240,6 +315,8 @@ pub fn run(
         match unsafe { GetMessageW(&mut msg, None, 0, 0) }.0 {
             0 => return Ok(()),
             -1 => return Err(format!("GetMessageW: {}", windows::core::Error::from_thread())),
+            // 設定のダイアログ宛ては、Tab・Enter・Esc を効かせるために `IsDialogMessageW` に通す。
+            _ if settings::is_dialog_message(&msg) => {}
             _ => unsafe {
                 let _ = TranslateMessage(&msg);
                 DispatchMessageW(&msg);
@@ -271,6 +348,14 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
         WM_TIMER if wparam.0 == TIMER_FOLLOW => {
             if let Some(context) = context(hwnd) {
                 context.follow();
+            }
+            LRESULT(0)
+        }
+        WM_NORN_SETTINGS_CLOSED => {
+            if let Some(context) = context(hwnd) {
+                // 借用を返してから壊す。
+                let window = context.settings.borrow_mut().take();
+                drop(window);
             }
             LRESULT(0)
         }
