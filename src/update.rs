@@ -132,9 +132,14 @@ pub struct GitHub;
 
 impl LatestSource for GitHub {
     fn check(&mut self) -> Check {
-        let agent = format!("NORN/{CURRENT}");
-        classify(http::get(LATEST_URL, &agent, &[("Accept", "application/vnd.github+json")]), CURRENT)
+        check_latest(LATEST_URL)
     }
+}
+
+/// `url`（最新リリースの API）に問い合わせて、今のバージョンと比べる。
+fn check_latest(url: &str) -> Check {
+    let agent = format!("NORN/{CURRENT}");
+    classify(http::get(url, &agent, &[("Accept", "application/vnd.github+json")]), CURRENT)
 }
 
 /// 模擬の最新リリース（問い合わせない）。
@@ -274,8 +279,7 @@ mod tests {
             "/repos/x/releases/latest",
             "HTTP/1.1 200 OK\r\nContent-Length: 23\r\nConnection: close\r\n\r\n{\"tag_name\":\"v999.0.0\"}",
         );
-        let response = http::get(&server.url, &format!("NORN/{CURRENT}"), &[("Accept", "application/vnd.github+json")]);
-        assert_eq!(classify(response, CURRENT), Check::Newer(Release { tag: "v999.0.0".into() }));
+        assert_eq!(check_latest(&server.url), Check::Newer(Release { tag: "v999.0.0".into() }));
         let head = server.request_head();
         assert!(head.contains(&format!("User-Agent: NORN/{CURRENT}\r\n")), "{head}");
         assert!(head.contains("Accept: application/vnd.github+json\r\n"), "{head}");
