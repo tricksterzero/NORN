@@ -1,7 +1,7 @@
 //! 行・タイルの置き場所の計算。I/O をせず、文字の大きさは引数の関数で測る。
 //! 寸法は 96 DPI での値を決めておき、表示先の DPI で換算する。
 
-use crate::view::{ALL_LABELS, RowView, widest_number};
+use crate::view::{LabelStyle, RowView, widest_number};
 
 /// 文字の大きさ（96 DPI でのピクセル）。
 const FONT_PX: i32 = 12;
@@ -55,6 +55,16 @@ pub enum Orientation {
     Horizontal { height: i32 },
 }
 
+impl Orientation {
+    /// この向きで使うラベルの形。横置きは幅に余裕があるので長い形にする。
+    pub fn label_style(self) -> LabelStyle {
+        match self {
+            Orientation::Vertical { .. } => LabelStyle::Short,
+            Orientation::Horizontal { .. } => LabelStyle::Long,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum FontRole {
     Label,
@@ -92,11 +102,12 @@ pub struct RowLayout {
     pub bars: Vec<Rect>,
 }
 
-/// 全体の大きさと、`rows` と同じ順の行・タイルの置き場所。
+/// 全体の大きさと、`rows` と同じ順の行・タイルの置き場所。`label_style` は幅を測ったラベルの形。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Layout {
     pub width: i32,
     pub height: i32,
+    pub label_style: LabelStyle,
     pub rows: Vec<RowLayout>,
 }
 
@@ -118,19 +129,25 @@ pub fn layout(orientation: Orientation, dpi: u32, rows: &[RowView], measure: &mu
     if rows.is_empty() {
         return None;
     }
-    let (label_w, label_h) = ALL_LABELS
+    let label_style = orientation.label_style();
+    let (label_w, label_h) = label_style
+        .all()
         .iter()
         .map(|label| measure(label, FontRole::Label))
         .fold((0, 0), |(w, h), (lw, lh)| (w.max(lw), h.max(lh)));
     let (number_w, number_h) = measure(&widest_number(), FontRole::Number);
     let text_h = label_h.max(number_h);
-    match orientation {
+    let placed = match orientation {
         Orientation::Vertical { width } => vertical(width, dpi, rows, label_w, number_w, text_h),
         Orientation::Horizontal { height } => horizontal(height, dpi, rows, label_w, number_w, text_h),
-    }
+    };
+    placed.map(|(width, height, rows)| Layout { width, height, label_style, rows })
 }
 
-fn vertical(width: i32, dpi: u32, rows: &[RowView], label_w: i32, number_w: i32, text_h: i32) -> Option<Layout> {
+/// 全体の幅・高さと、行の置き場所。
+type Placed = (i32, i32, Vec<RowLayout>);
+
+fn vertical(width: i32, dpi: u32, rows: &[RowView], label_w: i32, number_w: i32, text_h: i32) -> Option<Placed> {
     let pad_x = scale(V_PAD_X, dpi);
     let pad_y = scale(V_PAD_Y, dpi);
     let gap = scale(V_COLUMN_GAP, dpi);
@@ -153,10 +170,10 @@ fn vertical(width: i32, dpi: u32, rows: &[RowView], label_w: i32, number_w: i32,
             }
         })
         .collect();
-    Some(Layout { width, height: 2 * pad_y + rows.len() as i32 * row_h, rows: placed })
+    Some((width, 2 * pad_y + rows.len() as i32 * row_h, placed))
 }
 
-fn horizontal(height: i32, dpi: u32, rows: &[RowView], label_w: i32, number_w: i32, text_h: i32) -> Option<Layout> {
+fn horizontal(height: i32, dpi: u32, rows: &[RowView], label_w: i32, number_w: i32, text_h: i32) -> Option<Placed> {
     let pad_x = scale(H_PAD_X, dpi);
     let tile_gap = scale(H_TILE_GAP, dpi);
     let text_bar_gap = scale(H_TEXT_BAR_GAP, dpi);
@@ -181,7 +198,7 @@ fn horizontal(height: i32, dpi: u32, rows: &[RowView], label_w: i32, number_w: i
             }
         })
         .collect();
-    Some(Layout { width: 2 * pad_x + count * tile_w + (count - 1) * tile_gap, height, rows: placed })
+    Some((2 * pad_x + count * tile_w + (count - 1) * tile_gap, height, placed))
 }
 
 #[cfg(test)]
@@ -203,7 +220,6 @@ mod tests {
             .iter()
             .map(|&count| RowView {
                 service: ServiceId::Claude,
-                label: "CLD",
                 bars: vec![Bar { kind: WindowKind::FiveHour, fill: None }; count],
                 number: "1%".to_string(),
                 freshness: Freshness::Current,
@@ -297,5 +313,17 @@ mod tests {
             assert!(layout.rows[0].bars[0].right() < layout.rows[1].bars[0].x);
             assert_eq!(layout.rows[2].label.right(), layout.rows[2].label.x + layout.rows[0].label.w);
         }
+    }
+
+    #[test]
+    fn label_width_follows_the_orientation() {
+        let widest = |style: LabelStyle| style.all().iter().map(|label| label.chars().count()).max().unwrap() as i32;
+        let label_w = |style| widest(style) * font_spec(FontRole::Label, 96).px * 6 / 10;
+        let vertical = run(Orientation::Vertical { width: 160 }, 96, &[2]).unwrap();
+        assert_eq!(vertical.label_style, LabelStyle::Short);
+        assert_eq!(vertical.rows[0].label.w, label_w(LabelStyle::Short));
+        let horizontal = run(Orientation::Horizontal { height: 48 }, 96, &[2]).unwrap();
+        assert_eq!(horizontal.label_style, LabelStyle::Long);
+        assert_eq!(horizontal.rows[0].label.w, label_w(LabelStyle::Long));
     }
 }

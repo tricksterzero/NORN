@@ -12,8 +12,31 @@ pub const HIGH_PERCENT: f64 = 90.0;
 pub const MAX_SHOWN_PERCENT: u32 = 999;
 /// 値が無いときの数字。
 pub const NO_VALUE: &str = "--";
-/// 全てのサービスのラベル（列の幅を、表示している行によらず一定にするため）。
-pub const ALL_LABELS: [&str; 3] = ["CLD", "CDX", "MUS"];
+/// サービスのラベルの形。縦置きは幅が限られるので短い形、横置きは長い形にする。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LabelStyle {
+    Short,
+    Long,
+}
+
+impl LabelStyle {
+    /// 全てのサービスのラベル（列の幅を、表示している行によらず一定にするため）。
+    pub fn all(self) -> [&'static str; 3] {
+        match self {
+            LabelStyle::Short => ["CLD", "CDX", "MUS"],
+            LabelStyle::Long => ["Claude", "Codex", "Muse"],
+        }
+    }
+
+    pub fn label(self, service: ServiceId) -> &'static str {
+        let all = self.all();
+        match service {
+            ServiceId::Claude => all[0],
+            ServiceId::Codex => all[1],
+            ServiceId::Muse => all[2],
+        }
+    }
+}
 
 /// 使用率の段階（色を決める）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -76,23 +99,14 @@ impl Toggles {
     pub const ALL: Toggles = Toggles { five_hour: true, weekly: true };
 }
 
-/// 1行（縦置き）・1タイル（横置き）の表示。`bars` は1本か2本。
+/// 1行（縦置き）・1タイル（横置き）の表示。`bars` は1本か2本。ラベルは向きで変わるので、置き場所の側で決める。
 /// `number` は表示しているバーの使用率を、バーの順に `/` でつないだもの（例: `17/59`、値が無い枠は `--`）。
 #[derive(Debug, Clone, PartialEq)]
 pub struct RowView {
     pub service: ServiceId,
-    pub label: &'static str,
     pub bars: Vec<Bar>,
     pub number: String,
     pub freshness: Freshness,
-}
-
-pub fn label(service: ServiceId) -> &'static str {
-    match service {
-        ServiceId::Claude => ALL_LABELS[0],
-        ServiceId::Codex => ALL_LABELS[1],
-        ServiceId::Muse => ALL_LABELS[2],
-    }
 }
 
 /// `now` の時点で出せる枠の使用率。リセット時刻を過ぎた枠と、有限でない値は出せない（`None`）。負の値は 0 にする。
@@ -144,7 +158,7 @@ pub fn row_view(service: ServiceId, state: &ServiceState, toggles: Toggles, now:
     } else {
         Freshness::Stale
     };
-    Some(RowView { service, label: label(service), bars, number, freshness })
+    Some(RowView { service, bars, number, freshness })
 }
 
 /// 数字の列の幅を測るための、いちばん幅を取る数字。
@@ -173,6 +187,13 @@ mod tests {
 
     fn row(state: &ServiceState, toggles: Toggles) -> RowView {
         row_view(ServiceId::Claude, state, toggles, NOW).unwrap()
+    }
+
+    #[test]
+    fn labels_by_style() {
+        let services = [ServiceId::Claude, ServiceId::Codex, ServiceId::Muse];
+        assert_eq!(services.map(|s| LabelStyle::Short.label(s)), ["CLD", "CDX", "MUS"]);
+        assert_eq!(services.map(|s| LabelStyle::Long.label(s)), ["Claude", "Codex", "Muse"]);
     }
 
     #[test]

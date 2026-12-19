@@ -55,7 +55,7 @@ pub fn render(rows: &[RowView], layout: &Layout, theme: &Theme, dpi: u32, text: 
             }
         }
         let color = theme.text.faded(fade);
-        let label = text.render(row.label, label_spec);
+        let label = text.render(layout.label_style.label(row.service), label_spec);
         let y = place.label.y + (place.label.h - label.height) / 2;
         pixmap.draw_mask(place.label.x, y, &label, color);
         let number = text.render(&row.number, number_spec);
@@ -91,7 +91,6 @@ mod tests {
     fn row(fraction: f64, level: Level, freshness: Freshness) -> RowView {
         RowView {
             service: ServiceId::Codex,
-            label: "CDX",
             bars: vec![
                 Bar { kind: WindowKind::FiveHour, fill: Some(Fill { fraction, level }) },
                 Bar { kind: WindowKind::Weekly, fill: None },
@@ -148,6 +147,20 @@ mod tests {
         let (pixmap, layout) = draw(&[row(0.001, Level::Low, Freshness::Current)], true);
         let bar = layout.rows[0].bars[0];
         assert_eq!(pixmap.pixel(bar.x + bar.h / 2, bar.y + bar.h / 2), Some(bgra(level_color(Level::Low))));
+    }
+
+    #[test]
+    fn label_follows_the_layout_style() {
+        let rows = [row(0.5, Level::Low, Freshness::Current)];
+        let mut text = BlockText;
+        let mut measure = |s: &str, role: FontRole| text.measure(s, font_spec(role, 96));
+        let placed = layout(Orientation::Horizontal { height: 48 }, 96, &rows, &mut measure).unwrap();
+        let pixmap = render(&rows, &placed, &Theme::for_taskbar(true), 96, &mut BlockText);
+        // 偽の文字は1文字の幅が 6。「CDX」なら 18 で終わるが、「Codex」は 30 まで描かれる。
+        let label = placed.rows[0].label;
+        let y = label.y + label.h / 2;
+        assert_eq!(pixmap.pixel(label.x + 27, y), Some([255, 255, 255, 255]));
+        assert_eq!(pixmap.pixel(label.x + 31, y).unwrap()[3], 0);
     }
 
     #[test]

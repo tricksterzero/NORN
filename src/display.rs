@@ -324,7 +324,7 @@ mod tests {
     use super::*;
 
     fn layout_of(width: i32, height: i32) -> Layout {
-        Layout { width, height, rows: Vec::new() }
+        Layout { width, height, label_style: crate::view::LabelStyle::Short, rows: Vec::new() }
     }
 
     #[test]
