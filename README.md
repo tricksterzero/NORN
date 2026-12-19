@@ -13,9 +13,9 @@ Claude（Claude Code）・Codex・Muse Code の使用量（5時間枠と週間�
 
 | サービス | 要るもの |
 |---|---|
-| Claude | Claude Code にログインしていること。NORN は、Claude Code がログインのときに保存するファイル（`%USERPROFILE%\.claude\.credentials.json`）を読みます。ログインの期限が切れたときの更新には、PATH から `claude.exe` を起動できることも要ります（npm で入れた Claude Code で起動できるかは確かめていません） |
-| Codex | Codex にログインしていること。Codex の本体は、PATH の `codex.exe`、npm で入れた Codex CLI、Codex のデスクトップアプリの順に探します |
-| Muse Code | Muse Code にログインし、使用量の枠のあるプランを契約していること。PATH の通ったフォルダにある `muse.exe` を使います |
+| Claude | Claude Code にログインしていること |
+| Codex | Codex にログインしていること |
+| Muse Code | Muse Code にログインし、使用量の枠のあるプランを契約していること |
 
 ## インストール
 
@@ -28,9 +28,9 @@ Claude（Claude Code）・Codex・Muse Code の使用量（5時間枠と週間�
 ### 起動とアンインストール
 
 - `NORN.exe` にはデジタル署名（作者を証明するもの）が無いため、ダウンロードしたものを初めて起動するとき、Windows の SmartScreen が警告を出すことがあります
-- Windows と一緒に起動するには、設定の「Windows の起動時に起動する」をオンにします。レジストリ（Windows の設定の保存場所）の `HKEY_CURRENT_USER\Software\Microsoft\Windows\CurrentVersion\Run` に、値 `NORN`（`NORN.exe` の場所）を書きます
+- Windows と一緒に起動するには、設定の「Windows の起動時に起動する」をオンにします
 - `NORN.exe` を別のフォルダへ移したときは、「Windows の起動時に起動する」をもう一度オンにします。登録してある場所が今の `NORN.exe` と違うと、この項目はオフと表示されます
-- アンインストールは、設定で「Windows の起動時に起動する」をオフにしてから NORN を終了し、`NORN.exe` を置いたフォルダと `%APPDATA%\NORN` を消します。オフにせずに消すと、レジストリの値 `NORN` が残ります
+- アンインストールは、設定で「Windows の起動時に起動する」をオフにしてから NORN を終了し、`NORN.exe` を置いたフォルダと `%APPDATA%\NORN` を消します。オフにせずに消すと、自動起動の登録が残ります
 - NORN は1つだけ動きます。動いている間にもう1つ起動すると、「NORN は既に起動しています。」と出して、後から起動した方が終わります
 
 ### セキュリティソフトの誤検出
@@ -42,6 +42,8 @@ Claude（Claude Code）・Codex・Muse Code の使用量（5時間枠と週間�
 - Claude Code・Codex・Muse Code を、ウィンドウを出さずに起動する（ログインの更新と使用量の問い合わせのため）
 
 NORN 自身がつなぐのは、Anthropic の API（`api.anthropic.com`）と、新しいバージョンの確認のための GitHub の API（`api.github.com`。設定で止められます）だけです。NORN が起動する Claude Code・Codex・Muse Code は、それぞれのサービスのサーバーにつなぎます。
+
+NORN は使用量を読むだけで、モデルへの要求は送らず、ログイン情報のファイルに書き込みません。
 
 ## 使い方
 
@@ -77,7 +79,7 @@ NORN 自身がつなぐのは、Anthropic の API（`api.anthropic.com`）と、
 |---|---|
 | 取得中 | 起動してから、まだ1回も取得していない |
 | 制限中 | 問い合わせの回数の制限を受けている。待つように言われた時間（最大1時間）が過ぎるまで問い合わせません |
-| ログインを更新中 | Claude Code のログインの期限が切れ、更新を待っている（「[取得のしかた](#取得のしかた)」） |
+| ログインを更新中 | Claude Code のログインの期限が切れ、更新を待っている（「[取得のしかた](https://github.com/tricksterzero/NORN/blob/main/DEVELOPMENT.md#claude)」） |
 | 要ログイン | ログインしていない、またはログインを更新できなかった |
 | プランなし | 使用量の枠のあるプランが無い |
 | CLI が見つかりません | Codex・Muse Code の本体が見つからない |
@@ -117,45 +119,16 @@ NORN 自身がつなぐのは、Anthropic の API（`api.anthropic.com`）と、
 
 ### 設定ファイル
 
-設定は `%APPDATA%\NORN\config.toml`（TOML 形式のテキストファイル）に保存します。メモ帳などで直接書き換えることもできます。書き換えるときは、NORN を終了してからにしてください。読めない値はその項目だけ既定値にし、ログに警告を書きます。
-
-```toml
-language = "auto"
-taskbar = "main"
-check_updates = true
-
-[bars.claude]
-five_hour = true
-weekly = true
-```
-
-`[bars.codex]`・`[bars.muse]` も同じ形です。`language` は `"auto"`・`"ja"`・`"en"`、`taskbar` は `"main"`・`"all"`・モニターの識別子のどれかです。「Windows の起動時に起動する」は、このファイルではなくレジストリに保存します。
+設定は `%APPDATA%\NORN\config.toml`（TOML 形式のテキストファイル）に保存します。メモ帳などで直接書き換えることもできます。書き換えるときは、NORN を終了してからにしてください。読めない値はその項目だけ既定値にし、ログに警告を書きます。キーと値の一覧は [DEVELOPMENT.md](https://github.com/tricksterzero/NORN/blob/main/DEVELOPMENT.md#設定ファイル) にあります（配布の zip には入っていません）。
 
 ## 新しいバージョンの確認
 
-設定の「新しいバージョンを確認する」がオンのとき、起動時とその後24時間ごとに、GitHub のこのリポジトリの最新のリリースを確かめます（つなげなかったときと、サーバーがエラーを返したときは、1時間後に確かめ直します）。新しいバージョンがあれば、ポップアップの最後の行と右クリックのメニューに出します。通知は出しません。
+設定の「新しいバージョンを確認する」がオンのとき、起動時とその後24時間ごとに、GitHub のこのリポジトリの最新のリリースを確かめます。新しいバージョンがあれば、ポップアップの最後の行と右クリックのメニューに出します。通知は出しません。
 
 メニューの「新しいバージョン v… があります...」を選ぶと、入れ方に応じて次のように案内します。NORN が自分で新しいバージョンをダウンロードしたり、`NORN.exe` を差し替えたりはしません。
 
 - zip から使っている場合: リリースのページをブラウザーで開きます
 - winget で入れた場合: 更新のコマンド（`winget upgrade --id tricksterzero.NORN`）をクリップボードにコピーし、メッセージで案内します
-
-## 取得のしかた
-
-### Claude
-
-- 使用量の API（`https://api.anthropic.com/api/oauth/usage`）を読むだけで、モデルへの要求は送りません
-- 問い合わせには、Claude Code のログイン情報のファイルにあるトークンを使います。ファイルは取得のたびに読み直し、NORN が書き込むことはありません
-- トークンの期限が切れているときは、問い合わせを送らず、Claude Code をウィンドウを出さずに起動して、ログインの更新を試みます。Claude Code はプロンプトを送らない形で起動し、フックと MCP のサーバーは動かしません。更新を試みるのは10分に1回までです
-- 3回続けて更新できなかったら試みるのをやめ、「要ログイン」と出します。Claude Code でログインし直してログイン情報のファイルが変わると、また試みます
-
-### Codex
-
-取得のたびに `codex app-server --stdio` を起動して使用量を問い合わせ、終わったら閉じます。ログイン情報は Codex が扱い、NORN は読みません。
-
-### Muse Code
-
-取得のたびに `muse serve` を起動して使用量を問い合わせ、終わったら閉じます。値が無いときは、Muse Code に使用量を読み直すよう1回頼みます。ログイン情報は Muse Code が扱い、NORN は読みません。
 
 ## データの置き場所
 
@@ -164,7 +137,7 @@ weekly = true
 | ファイル | 中身 |
 |---|---|
 | `config.toml` | 設定。設定のダイアログで「OK」を押したときに作ります |
-| `norn.log` | 動きの記録（取得の状態の変化、バーを置いた場所、設定の警告、エラー）。日付と時刻つきで書き、トークンは書きません。1 MB を超えたら `norn.log.old` に名前を変え、新しく書き始めます（古いものは1つだけ残します） |
+| `norn.log` | 動きの記録。トークンは書きません |
 
 ## 既知の制限
 
@@ -191,4 +164,4 @@ weekly = true
 
 ## 開発者向けの情報
 
-ソースからのビルドの方法は、[DEVELOPMENT.md](https://github.com/tricksterzero/NORN/blob/main/DEVELOPMENT.md) にあります（配布の zip には入っていません）。
+ソースからのビルドの方法と、取得のしかた・設定ファイル・自動起動の登録・ログの詳しい説明は、[DEVELOPMENT.md](https://github.com/tricksterzero/NORN/blob/main/DEVELOPMENT.md) にあります（配布の zip には入っていません）。
