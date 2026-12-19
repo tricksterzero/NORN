@@ -31,6 +31,7 @@ mod taskbar;
 mod test_dir;
 mod text;
 mod time;
+mod tray_area;
 mod usage;
 mod view;
 
@@ -94,7 +95,18 @@ fn fetch_once(services: &[ServiceId]) -> Result<(), String> {
 }
 
 fn run(options: &RunOptions) -> Result<(), String> {
-    host::run(sources(&ALL_SERVICES, options.mock)?, options.exit_after_secs)
+    host::run(sources(&ALL_SERVICES, options.mock)?, options.exit_after_secs, options.taskbar.clone())
+}
+
+/// タスクバーと、`--taskbar` に渡すモニターの識別子を一覧する。
+fn list_taskbars() {
+    for taskbar in taskbar::all_taskbars() {
+        let kind = if taskbar.is_main { "main" } else { "secondary" };
+        match &taskbar.monitor {
+            Some(monitor) => println!("{kind}\t{}\t{}\t{}", monitor.name, monitor.description, monitor.id),
+            None => println!("{kind}\t(monitor unknown)"),
+        }
+    }
 }
 
 fn main() {
@@ -109,6 +121,10 @@ fn main() {
     let result = match &mode {
         Mode::Once(services) => fetch_once(services),
         Mode::Run(options) => run(options),
+        Mode::ListTaskbars => {
+            list_taskbars();
+            Ok(())
+        }
     };
     if let Err(message) = result {
         eprintln!("{message}");

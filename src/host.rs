@@ -3,7 +3,8 @@
 //! 隠したウィンドウはメッセージ専用のウィンドウにしない（エクスプローラーの再起動で送られる
 //! `TaskbarCreated` はトップレベルのウィンドウにだけ届き、メッセージ専用のウィンドウには届かない）。
 //! 取得のスレッドは状態が変わると `WM_NORN_STATE` を投げるだけで、UI のスレッドは取得を待たない。
-//! 状態が変わるたびに、メインのタスクバーに埋め込んだバーを描き直す。
+//! 状態が変わるたびに、選んだタスクバーに埋め込んだバーを描き直す。
+//! 時計などの位置の読み取りのスレッドも、読み終えると `WM_NORN_TRAY` を投げるだけにする。
 
 use std::cell::RefCell;
 
@@ -16,12 +17,15 @@ use windows::Win32::UI::WindowsAndMessaging::{
 };
 use windows::core::{PCWSTR, w};
 
+use crate::args::TaskbarChoice;
 use crate::display::Display;
 use crate::poller::{self, Environment, Poller, Sources};
 use crate::{idle, report, time};
 
 /// 取得の状態が変わった（取得のスレッドから投げる）。
 pub const WM_NORN_STATE: u32 = WM_APP + 1;
+/// 時計などの位置を読み終えた（読み取りのスレッドから投げる）。
+const WM_NORN_TRAY: u32 = WM_APP + 2;
 /// `--exit-after` のタイマー。
 const TIMER_EXIT: usize = 1;
 const CLASS_NAME: PCWSTR = w!("NORN.Host");
@@ -53,8 +57,16 @@ impl HostContext {
         // 描き直しの途中で同じ処理に戻ってきたら、今回は描かない（次の更新で描く）。
         if let Ok(mut display) = self.display.try_borrow_mut() {
             let shown = display.refresh(&states, now);
-            print_if_changed(&self.last_shown, shown.to_string());
+            print_if_changed(&self.last_shown, shown.join("\n"));
         }
+    }
+
+    /// 届いた時計などの位置を取り込んで、描き直す。
+    fn take_tray_readings(&self) {
+        if let Ok(mut display) = self.display.try_borrow_mut() {
+            display.take_readings();
+        }
+        self.update();
     }
 }
 
@@ -64,7 +76,7 @@ fn exit_timer_ms(exit_after_secs: u32) -> u32 {
 }
 
 /// 隠したウィンドウを作って取得を始め、ウィンドウが壊れるまでメッセージを回す。
-pub fn run(sources: Sources, exit_after_secs: Option<u32>) -> Result<(), String> {
+pub fn run(sources: Sources, exit_after_secs: Option<u32>, taskbar: TaskbarChoice) -> Result<(), String> {
     let instance = unsafe { GetModuleHandleW(PCWSTR::null()) }.map_err(|e| format!("GetModuleHandleW: {e}"))?;
     let class = WNDCLASSEXW {
         cbSize: size_of::<WNDCLASSEXW>() as u32,
@@ -95,24 +107,25 @@ pub fn run(sources: Sources, exit_after_secs: Option<u32>) -> Result<(), String>
     }
     .map_err(|e| format!("CreateWindowExW: {e}"))?;
 
-    let display = match Display::new(instance.into()) {
+    // HWND は Send でないので、値にしてほかのスレッドへ渡す。
+    let target = hwnd.0 as isize;
+    let post = move |msg: u32| {
+        // ウィンドウが壊れた後は失敗するだけなので、結果は見ない。
+        let _ = unsafe { PostMessageW(Some(HWND(target as _)), msg, WPARAM(0), LPARAM(0)) };
+    };
+    let display = match Display::new(instance.into(), taskbar, Box::new(move || post(WM_NORN_TRAY))) {
         Ok(display) => display,
         Err(message) => {
             let _ = unsafe { DestroyWindow(hwnd) };
             return Err(message);
         }
     };
-    // HWND は Send でないので、値にして取得のスレッドへ渡す。
-    let target = hwnd.0 as isize;
     let poller = Poller::start(
         sources,
         Environment {
             clock: Box::new(time::now_unix),
             activity: Box::new(idle::current_activity),
-            on_change: Box::new(move || {
-                // ウィンドウが壊れた後は失敗するだけなので、結果は見ない。
-                let _ = unsafe { PostMessageW(Some(HWND(target as _)), WM_NORN_STATE, WPARAM(0), LPARAM(0)) };
-            }),
+            on_change: Box::new(move || post(WM_NORN_STATE)),
             tick: poller::TICK,
         },
     );
@@ -155,6 +168,12 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
         WM_NORN_STATE => {
             if let Some(context) = context(hwnd) {
                 context.update();
+            }
+            LRESULT(0)
+        }
+        WM_NORN_TRAY => {
+            if let Some(context) = context(hwnd) {
+                context.take_tray_readings();
             }
             LRESULT(0)
         }

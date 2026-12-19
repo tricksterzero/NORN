@@ -1,42 +1,69 @@
-//! 取得の状態を、メインのタスクバーに埋め込んだバーに描く。
+//! 取得の状態を、選んだタスクバーに埋め込んだバーに描く。
 
+use std::collections::{HashMap, HashSet};
 use std::fmt;
 
-use windows::Win32::Foundation::HINSTANCE;
+use windows::Win32::Foundation::{HINSTANCE, HWND};
 
+use crate::args::TaskbarChoice;
 use crate::bar::{self, BarWindow};
 use crate::layout::{FontRole, Layout, Orientation, Rect, font_spec, layout};
 use crate::placement::{Surroundings, place};
 use crate::poller::ServiceId;
 use crate::render::{Theme, render};
 use crate::state::ServiceState;
-use crate::taskbar;
+use crate::taskbar::{self, Taskbar};
 use crate::text::{GdiText, TextRaster};
+use crate::tray_area::{Failure, Reading, TrayAreaReader};
 use crate::view::{RowView, Toggles, row_view};
 
-/// 描き直した結果。
+/// 1つのタスクバーで描き直した結果。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Shown {
     /// `rect`（タスクバーのクライアント座標）に置いた。
     Placed(Rect),
-    /// タスクバーが見つからない。
+    /// タスクバーの大きさが読めない。
     NoTaskbar,
     /// 表示する行が無い（バーを全て off にした）。
     NoRows,
     /// 入る場所が無い。
     NoRoom,
+    /// 時計などの位置を読んでいる途中（読み終えたら置く）。
+    Reading,
+    /// 時計などの位置が読めない。
+    NoTrayArea(String),
     Failed(String),
 }
 
 impl fmt::Display for Shown {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Shown::Placed(r) => write!(f, "taskbar: placed at ({}, {}) size {}x{}", r.x, r.y, r.w, r.h),
-            Shown::NoTaskbar => write!(f, "taskbar: not found, hidden"),
-            Shown::NoRows => write!(f, "taskbar: no rows, hidden"),
-            Shown::NoRoom => write!(f, "taskbar: no room, hidden"),
-            Shown::Failed(message) => write!(f, "taskbar: failed, hidden: {message}"),
+            Shown::Placed(r) => write!(f, "placed at ({}, {}) size {}x{}", r.x, r.y, r.w, r.h),
+            Shown::NoTaskbar => write!(f, "cannot read the taskbar, hidden"),
+            Shown::NoRows => write!(f, "no rows, hidden"),
+            Shown::NoRoom => write!(f, "no room, hidden"),
+            Shown::Reading => write!(f, "reading the clock position, hidden"),
+            Shown::NoTrayArea(message) => write!(f, "cannot read the clock position, hidden: {message}"),
+            Shown::Failed(message) => write!(f, "failed, hidden: {message}"),
         }
+    }
+}
+
+/// タスクバーを表示の対象にするか。モニターの指定は、識別子の完全一致。
+fn is_chosen(choice: &TaskbarChoice, is_main: bool, monitor_id: Option<&str>) -> bool {
+    match choice {
+        TaskbarChoice::Main => is_main,
+        TaskbarChoice::All => true,
+        TaskbarChoice::Monitor(id) => monitor_id == Some(id.as_str()),
+    }
+}
+
+/// コンソールに書くタスクバーの名前。
+fn taskbar_label(taskbar: &Taskbar) -> String {
+    let kind = if taskbar.is_main { "main" } else { "secondary" };
+    match &taskbar.monitor {
+        Some(monitor) => format!("taskbar {kind} {}", monitor.name),
+        None => format!("taskbar {kind}"),
     }
 }
 
@@ -60,52 +87,128 @@ fn rows(states: &[(ServiceId, ServiceState)], toggles: Toggles, now: i64) -> Vec
     states.iter().filter_map(|(id, state)| row_view(*id, state, toggles, now)).collect()
 }
 
+/// 時計などの位置の読み取りを、今のタスクバーに使えるか。
+enum TrayArea<'a> {
+    Ready(&'a [Rect]),
+    Failed(&'a str),
+    /// 読んだ結果が無いか、読んだ後にタスクバーが動いた。
+    Missing,
+}
+
+/// 読んだときと今で、タスクバーのウィンドウの矩形が同じなら、その結果を使う。
+fn tray_area<'a>(reading: Option<&'a Reading>, window: Rect) -> TrayArea<'a> {
+    match reading {
+        Some(reading) if reading.window == window => match &reading.area {
+            Ok(rects) => TrayArea::Ready(rects),
+            Err(Failure::Other(message)) => TrayArea::Failed(message),
+            Err(Failure::TaskbarMoved) => TrayArea::Missing,
+        },
+        _ => TrayArea::Missing,
+    }
+}
+
 /// バーのウィンドウと、描くのに使うもの。UI のスレッドで作って使う。
 pub struct Display {
     instance: HINSTANCE,
+    choice: TaskbarChoice,
     text: GdiText,
     theme: Theme,
-    bar: Option<BarWindow>,
+    bars: Vec<BarWindow>,
+    reader: TrayAreaReader,
+    /// タスクバー（HWND の値）ごとの、時計などの位置の読み取り。
+    readings: HashMap<isize, Reading>,
+    /// 読み取りを頼んで、まだ結果が届いていないタスクバー。
+    requested: HashSet<isize>,
 }
 
 impl Display {
-    pub fn new(instance: HINSTANCE) -> Result<Display, String> {
+    /// `notify` は、時計などの位置を読み終えたときに読み取りのスレッドから呼ぶ（UI のスレッドへ知らせる）。
+    pub fn new(instance: HINSTANCE, choice: TaskbarChoice, notify: Box<dyn Fn() + Send>) -> Result<Display, String> {
         bar::register_class(instance)?;
-        Ok(Display { instance, text: GdiText::new()?, theme: Theme::for_taskbar(taskbar::is_dark()), bar: None })
+        Ok(Display {
+            instance,
+            choice,
+            text: GdiText::new()?,
+            theme: Theme::for_taskbar(taskbar::is_dark()),
+            bars: Vec::new(),
+            reader: TrayAreaReader::start(notify),
+            readings: HashMap::new(),
+            requested: HashSet::new(),
+        })
     }
 
-    /// 今の状態を描いて、入る場所に置く。置けなければ隠す。
-    pub fn refresh(&mut self, states: &[(ServiceId, ServiceState)], now: i64) -> Shown {
-        let shown = self.try_show(states, now);
-        if !matches!(shown, Shown::Placed(_))
-            && let Some(bar) = &self.bar
-        {
-            bar.hide();
+    /// 届いた読み取りの結果を取り込む。
+    pub fn take_readings(&mut self) {
+        for reading in self.reader.take() {
+            self.requested.remove(&reading.taskbar);
+            // 読んでいる間にタスクバーが動いたら、覚えずに読み直す。
+            if reading.area == Err(Failure::TaskbarMoved) {
+                continue;
+            }
+            self.readings.insert(reading.taskbar, reading);
         }
-        shown
     }
 
-    fn try_show(&mut self, states: &[(ServiceId, ServiceState)], now: i64) -> Shown {
-        let Some(taskbar) = taskbar::main_taskbar() else { return Shown::NoTaskbar };
-        let Some(surroundings) = taskbar::surroundings(taskbar) else { return Shown::NoTaskbar };
+    /// 今の状態を、選んだタスクバーに描いて置く。置けないタスクバーでは隠す。タスクバーごとに結果を1行で返す。
+    pub fn refresh(&mut self, states: &[(ServiceId, ServiceState)], now: i64) -> Vec<String> {
+        let taskbars: Vec<Taskbar> = taskbar::all_taskbars()
+            .into_iter()
+            .filter(|t| is_chosen(&self.choice, t.is_main, t.monitor.as_ref().map(|m| m.id.as_str())))
+            .collect();
+        // 壊れたバーと、選んだタスクバーに無いバーを外す（落とすと壊す）。
+        self.bars.retain(|bar| bar.is_alive() && taskbars.iter().any(|t| t.hwnd == bar.parent()));
+        if taskbars.is_empty() {
+            return vec![format!("taskbar: none matches {:?}", self.choice)];
+        }
         let rows = rows(states, Toggles::ALL, now);
+        taskbars
+            .iter()
+            .map(|taskbar| {
+                let shown = self.show_on(taskbar.hwnd, &rows);
+                if !matches!(shown, Shown::Placed(_))
+                    && let Some(bar) = self.bars.iter().find(|bar| bar.parent() == taskbar.hwnd)
+                {
+                    bar.hide();
+                }
+                format!("{}: {shown}", taskbar_label(taskbar))
+            })
+            .collect()
+    }
+
+    fn show_on(&mut self, taskbar: HWND, rows: &[RowView]) -> Shown {
+        let (Some(mut surroundings), Some(window)) = (taskbar::surroundings(taskbar), taskbar::window_rect(taskbar))
+        else {
+            return Shown::NoTaskbar;
+        };
+        if surroundings.anchor.is_none() {
+            // 通知領域の HWND が無い（サブ）。時計などの位置を別のスレッドで読んでから置く。
+            let key = taskbar.0 as isize;
+            match tray_area(self.readings.get(&key), window) {
+                TrayArea::Ready(rects) => surroundings = surroundings.with_tray_area(rects),
+                TrayArea::Failed(message) => return Shown::NoTrayArea(message.to_string()),
+                TrayArea::Missing => {
+                    if self.requested.insert(key) {
+                        self.reader.request(taskbar);
+                    }
+                    return Shown::Reading;
+                }
+            }
+        }
         let dpi = taskbar::dpi(taskbar);
         let text = &mut self.text;
         let mut measure = |s: &str, role: FontRole| text.measure(s, font_spec(role, dpi));
-        let Some(placed) = layout(orientation(&surroundings), dpi, &rows, &mut measure) else {
+        let Some(placed) = layout(orientation(&surroundings), dpi, rows, &mut measure) else {
             return if rows.is_empty() { Shown::NoRows } else { Shown::NoRoom };
         };
         let Some(rect) = arrange(&surroundings, &placed) else { return Shown::NoRoom };
-        // エクスプローラーが落ちて壊れた、またはタスクバーが作り直されたら、作り直す。
-        if self.bar.as_ref().is_none_or(|bar| !bar.is_alive() || bar.parent() != taskbar) {
-            self.bar = None;
+        if !self.bars.iter().any(|bar| bar.parent() == taskbar) {
             match BarWindow::create(self.instance, taskbar) {
-                Ok(bar) => self.bar = Some(bar),
+                Ok(bar) => self.bars.push(bar),
                 Err(message) => return Shown::Failed(message),
             }
         }
-        let pixmap = render(&rows, &placed, &self.theme, dpi, &mut self.text);
-        match self.bar.as_ref().map(|bar| bar.show(rect, &pixmap)) {
+        let pixmap = render(rows, &placed, &self.theme, dpi, &mut self.text);
+        match self.bars.iter().find(|bar| bar.parent() == taskbar).map(|bar| bar.show(rect, &pixmap)) {
             Some(Ok(())) => Shown::Placed(rect),
             Some(Err(message)) => Shown::Failed(message),
             None => Shown::Failed("no bar window".to_string()),
@@ -136,5 +239,31 @@ mod tests {
         let horizontal = Surroundings { width: 1920, height: 48, anchor: Some(1700), avoid: vec![] };
         assert_eq!(arrange(&horizontal, &layout_of(300, 48)), Some(Rect { x: 1400, y: 0, w: 300, h: 48 }));
         assert_eq!(arrange(&horizontal, &layout_of(1701, 48)), None);
+    }
+
+    #[test]
+    fn choice_selects_taskbars() {
+        let id = r"\\?\DISPLAY#DELF016#1";
+        assert!(is_chosen(&TaskbarChoice::Main, true, Some(id)));
+        assert!(!is_chosen(&TaskbarChoice::Main, false, Some(id)));
+        assert!(is_chosen(&TaskbarChoice::All, false, None));
+        let monitor = TaskbarChoice::Monitor(id.to_string());
+        assert!(is_chosen(&monitor, false, Some(id)));
+        assert!(!is_chosen(&monitor, true, Some(r"\\?\DISPLAY#OTHER#1")));
+        assert!(!is_chosen(&monitor, false, None));
+        // 部分一致では選ばない。
+        assert!(!is_chosen(&monitor, false, Some(r"\\?\DISPLAY#DELF016#10")));
+    }
+
+    #[test]
+    fn tray_area_is_used_only_while_the_taskbar_stays() {
+        let window = Rect { x: 2560, y: 360, w: 160, h: 1080 };
+        let clock = Rect { x: 19, y: 1036, w: 122, h: 36 };
+        let ok = Reading { taskbar: 1, window, area: Ok(vec![clock]) };
+        assert!(matches!(tray_area(Some(&ok), window), TrayArea::Ready([c]) if *c == clock));
+        assert!(matches!(tray_area(Some(&ok), Rect { h: 1000, ..window }), TrayArea::Missing));
+        assert!(matches!(tray_area(None, window), TrayArea::Missing));
+        let failed = Reading { taskbar: 1, window, area: Err(Failure::Other("timeout".to_string())) };
+        assert!(matches!(tray_area(Some(&failed), window), TrayArea::Failed("timeout")));
     }
 }

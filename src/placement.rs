@@ -22,6 +22,18 @@ impl Surroundings {
     pub fn is_vertical(&self) -> bool {
         self.height > self.width
     }
+
+    /// 通知まわりの要素（時計など。HWND が無く、UI オートメーションで読んだもの）を足す。
+    /// 要素は避ける矩形にし、基準は今の基準と要素の始まりのうち、先頭側のものにする。幅か高さが 0 以下の要素は無視する。
+    pub fn with_tray_area(mut self, area: &[Rect]) -> Surroundings {
+        let vertical = self.is_vertical();
+        for rect in area.iter().filter(|r| r.w > 0 && r.h > 0) {
+            let start = if vertical { rect.y } else { rect.x };
+            self.anchor = Some(self.anchor.map_or(start, |anchor| anchor.min(start)));
+            self.avoid.push(*rect);
+        }
+        self
+    }
 }
 
 /// 並ぶ向きの長さ `length`（1 以上）の置き場所。並ぶ向きに直交する辺は、タスクバーの太さいっぱいにする。
@@ -137,6 +149,28 @@ mod tests {
         assert!(!surroundings.is_vertical());
         assert_eq!(place(&surroundings, 80), Some(Rect { x: 1520, y: 0, w: 80, h: 48 }));
         assert_eq!(place(&surroundings, 40), Some(Rect { x: 1660, y: 0, w: 40, h: 48 }));
+    }
+
+    #[test]
+    fn tray_area_becomes_the_anchor() {
+        // 2026-12-19 のこの PC の下のサブのタスクバー（高さ 1080、時計が y=1036〜1072）。
+        let clock = Rect { x: 19, y: 1036, w: 122, h: 36 };
+        let secondary = Surroundings { width: 160, height: 1080, anchor: None, avoid: vec![] }.with_tray_area(&[clock]);
+        assert_eq!(secondary.anchor, Some(1036));
+        assert_eq!(place(&secondary, 66), Some(Rect { x: 0, y: 970, w: 160, h: 66 }));
+        // 今の基準より末尾側の要素は、基準を変えない。
+        let with_notify = vertical(Some(1137), vec![]).with_tray_area(&[Rect { x: 0, y: 1300, w: 160, h: 40 }]);
+        assert_eq!(with_notify.anchor, Some(1137));
+        // 先頭側にある要素が基準になる。
+        let bell = vertical(None, vec![]).with_tray_area(&[clock, Rect { x: 0, y: 990, w: 160, h: 40 }]);
+        assert_eq!(bell.anchor, Some(990));
+        // 空の要素は無視する。
+        let empty = vertical(None, vec![]).with_tray_area(&[Rect { x: 0, y: 900, w: 0, h: 40 }]);
+        assert_eq!((empty.anchor, empty.avoid.len()), (None, 0));
+        // 横置きは x。
+        let horizontal = Surroundings { width: 1920, height: 48, anchor: None, avoid: vec![] }
+            .with_tray_area(&[Rect { x: 1800, y: 6, w: 100, h: 36 }]);
+        assert_eq!(horizontal.anchor, Some(1800));
     }
 
     #[test]

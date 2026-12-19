@@ -9,6 +9,19 @@ pub enum Mode {
     Once(Vec<ServiceId>),
     /// 常駐する。
     Run(RunOptions),
+    /// タスクバーと、そのモニターの識別子を一覧して終わる。
+    ListTaskbars,
+}
+
+/// 表示するタスクバー。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum TaskbarChoice {
+    /// メインのタスクバーだけ。
+    Main,
+    /// 全てのタスクバー。
+    All,
+    /// このモニターの識別子（`--list-taskbars` が出すもの）のタスクバー。
+    Monitor(String),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -17,9 +30,10 @@ pub struct RunOptions {
     pub mock: bool,
     /// この秒数（1以上）がたったら終わる（確かめるための起動向け）。
     pub exit_after_secs: Option<u32>,
+    pub taskbar: TaskbarChoice,
 }
 
-pub const USAGE: &str = "usage:\n  NORN --run [--mock] [--exit-after <seconds>]   (stays resident)\n  NORN [--claude] [--codex] [--muse]             (fetches each selected service once)";
+pub const USAGE: &str = "usage:\n  NORN --run [--mock] [--exit-after <seconds>] [--taskbar main|all|<monitor id>]   (stays resident)\n  NORN --list-taskbars                                                          (lists taskbars and monitor ids)\n  NORN [--claude] [--codex] [--muse]                                            (fetches each selected service once)";
 
 /// 引数（プログラム名を除く）を解釈する。知らない引数・重複・組み合わせの誤りはエラーにする。
 pub fn parse(args: &[String]) -> Result<Mode, String> {
@@ -27,6 +41,8 @@ pub fn parse(args: &[String]) -> Result<Mode, String> {
     let mut run = false;
     let mut mock = false;
     let mut exit_after_secs = None;
+    let mut taskbar = None;
+    let mut list_taskbars = false;
     let mut iter = args.iter();
     while let Some(arg) = iter.next() {
         let service = match arg.as_str() {
@@ -52,18 +68,37 @@ pub fn parse(args: &[String]) -> Result<Mode, String> {
                     _ => return Err(format!("--exit-after needs a whole number of seconds from 1: {value}")),
                 }
             }
-            "--run" | "--mock" | "--exit-after" => return Err(format!("{arg} is given twice")),
+            "--taskbar" if taskbar.is_none() => {
+                let value = iter.next().ok_or("--taskbar needs main, all or a monitor id")?;
+                taskbar = Some(match value.as_str() {
+                    "main" => TaskbarChoice::Main,
+                    "all" => TaskbarChoice::All,
+                    "" => return Err("--taskbar needs main, all or a monitor id".to_string()),
+                    id => TaskbarChoice::Monitor(id.to_string()),
+                });
+            }
+            "--list-taskbars" if !list_taskbars => list_taskbars = true,
+            "--run" | "--mock" | "--exit-after" | "--taskbar" | "--list-taskbars" => {
+                return Err(format!("{arg} is given twice"));
+            }
             _ => return Err(format!("unknown argument: {arg}")),
         }
+    }
+    if list_taskbars {
+        if run || mock || exit_after_secs.is_some() || taskbar.is_some() || !services.is_empty() {
+            return Err("--list-taskbars takes no other arguments".to_string());
+        }
+        return Ok(Mode::ListTaskbars);
     }
     if run {
         if !services.is_empty() {
             return Err("--run watches every service; do not name services with it".to_string());
         }
-        return Ok(Mode::Run(RunOptions { mock, exit_after_secs }));
+        let taskbar = taskbar.unwrap_or(TaskbarChoice::Main);
+        return Ok(Mode::Run(RunOptions { mock, exit_after_secs, taskbar }));
     }
-    if mock || exit_after_secs.is_some() {
-        return Err("--mock and --exit-after are only for --run".to_string());
+    if mock || exit_after_secs.is_some() || taskbar.is_some() {
+        return Err("--mock, --exit-after and --taskbar are only for --run".to_string());
     }
     if services.is_empty() {
         return Err("nothing to do".to_string());
@@ -86,15 +121,31 @@ mod tests {
 
     #[test]
     fn run_options() {
-        assert_eq!(parse_str(&["--run"]), Ok(Mode::Run(RunOptions { mock: false, exit_after_secs: None })));
+        let main = TaskbarChoice::Main;
+        assert_eq!(
+            parse_str(&["--run"]),
+            Ok(Mode::Run(RunOptions { mock: false, exit_after_secs: None, taskbar: main.clone() }))
+        );
         assert_eq!(
             parse_str(&["--mock", "--run", "--exit-after", "1"]),
-            Ok(Mode::Run(RunOptions { mock: true, exit_after_secs: Some(1) }))
+            Ok(Mode::Run(RunOptions { mock: true, exit_after_secs: Some(1), taskbar: main.clone() }))
         );
         assert_eq!(
             parse_str(&["--run", "--exit-after", "4294967295"]),
-            Ok(Mode::Run(RunOptions { mock: false, exit_after_secs: Some(u32::MAX) }))
+            Ok(Mode::Run(RunOptions { mock: false, exit_after_secs: Some(u32::MAX), taskbar: main }))
         );
+    }
+
+    #[test]
+    fn taskbar_choices() {
+        let taskbar_of = |value: &str| match parse_str(&["--run", "--taskbar", value]) {
+            Ok(Mode::Run(options)) => Ok(options.taskbar),
+            other => Err(format!("{other:?}")),
+        };
+        assert_eq!(taskbar_of("main"), Ok(TaskbarChoice::Main));
+        assert_eq!(taskbar_of("all"), Ok(TaskbarChoice::All));
+        assert_eq!(taskbar_of(r"\\?\DISPLAY#X#1"), Ok(TaskbarChoice::Monitor(r"\\?\DISPLAY#X#1".to_string())));
+        assert_eq!(parse_str(&["--list-taskbars"]), Ok(Mode::ListTaskbars));
     }
 
     #[test]
@@ -121,6 +172,13 @@ mod tests {
             &["--run", "--codex"],
             &["--mock"],
             &["--claude", "--exit-after", "5"],
+            &["--run", "--taskbar"],
+            &["--run", "--taskbar", ""],
+            &["--run", "--taskbar", "all", "--taskbar", "main"],
+            &["--claude", "--taskbar", "all"],
+            &["--list-taskbars", "--run"],
+            &["--list-taskbars", "--list-taskbars"],
+            &["--claude", "--list-taskbars"],
             &["--help"],
         ] {
             assert!(parse_str(bad).is_err(), "{bad:?}");
