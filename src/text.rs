@@ -1,14 +1,14 @@
 //! GDI で文字を描き、濃さの並び（`Mask`）にする。
-//! 黒の上に白で描き、明るさを濃さとして使う（色は重ねるときに付ける）。
+//! 黒の上に白の ClearType で描き、赤・緑・青の明るさの平均を濃さとして使う（色のにじみは残さず、色は重ねるときに付ける）。
 
 use std::collections::HashMap;
 
 use windows::Win32::Foundation::{COLORREF, SIZE};
 use windows::Win32::Graphics::Gdi::{
-    ANTIALIASED_QUALITY, BI_RGB, BITMAPINFO, BITMAPINFOHEADER, CLEARTYPE_QUALITY, CLIP_DEFAULT_PRECIS,
-    CreateCompatibleDC, CreateDIBSection, CreateFontW, DEFAULT_CHARSET, DEFAULT_PITCH, DIB_RGB_COLORS, DeleteDC,
-    DeleteObject, FF_DONTCARE, FONT_QUALITY, GdiFlush, GetTextExtentPoint32W, GetTextFaceW, HDC, HFONT, OUT_TT_PRECIS,
-    SelectObject, SetBkMode, SetTextColor, TRANSPARENT, TextOutW,
+    BI_RGB, BITMAPINFO, BITMAPINFOHEADER, CLEARTYPE_QUALITY, CLIP_DEFAULT_PRECIS, CreateCompatibleDC, CreateDIBSection,
+    CreateFontW, DEFAULT_CHARSET, DEFAULT_PITCH, DIB_RGB_COLORS, DeleteDC, DeleteObject, FF_DONTCARE, GdiFlush,
+    GetTextExtentPoint32W, GetTextFaceW, HDC, HFONT, OUT_TT_PRECIS, SelectObject, SetBkMode, SetTextColor, TRANSPARENT,
+    TextOutW,
 };
 use windows::core::PCWSTR;
 
@@ -18,15 +18,6 @@ use crate::layout::FontSpec;
 /// Windows 11 の UI の書体。入っていなければ `FALLBACK_FACE` を使う。
 const PREFERRED_FACE: &str = "Segoe UI Variable Text";
 const FALLBACK_FACE: &str = "Segoe UI";
-
-/// 文字のなめらかにし方。
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Smoothing {
-    /// ClearType で描き、赤・緑・青の濃さを平均する（色のにじみは残さない）。
-    ClearTypeAveraged,
-    /// グレースケールで描く。
-    Grayscale,
-}
 
 /// 文字の大きさを測り、濃さの並びに描く。
 pub trait TextRaster {
@@ -42,30 +33,18 @@ fn wide(text: &str) -> Vec<u16> {
 pub struct GdiText {
     dc: HDC,
     face: &'static str,
-    smoothing: Smoothing,
     fonts: HashMap<FontSpec, HFONT>,
 }
 
 impl GdiText {
-    pub fn new(smoothing: Smoothing) -> Result<GdiText, String> {
+    pub fn new() -> Result<GdiText, String> {
         let dc = unsafe { CreateCompatibleDC(None) };
         if dc.is_invalid() {
             return Err(format!("CreateCompatibleDC: {}", windows::core::Error::from_thread()));
         }
-        let mut text = GdiText { dc, face: FALLBACK_FACE, smoothing, fonts: HashMap::new() };
+        let mut text = GdiText { dc, face: FALLBACK_FACE, fonts: HashMap::new() };
         text.face = text.pick_face();
         Ok(text)
-    }
-
-    pub fn face(&self) -> &'static str {
-        self.face
-    }
-
-    fn quality(&self) -> FONT_QUALITY {
-        match self.smoothing {
-            Smoothing::ClearTypeAveraged => CLEARTYPE_QUALITY,
-            Smoothing::Grayscale => ANTIALIASED_QUALITY,
-        }
     }
 
     fn create_font(&self, face: &str, spec: FontSpec) -> HFONT {
@@ -83,7 +62,7 @@ impl GdiText {
                 DEFAULT_CHARSET,
                 OUT_TT_PRECIS,
                 CLIP_DEFAULT_PRECIS,
-                self.quality(),
+                CLEARTYPE_QUALITY,
                 u32::from(DEFAULT_PITCH.0) | u32::from(FF_DONTCARE.0),
                 PCWSTR(face.as_ptr()),
             )
@@ -174,12 +153,7 @@ impl TextRaster for GdiText {
                 .as_chunks::<4>()
                 .0
                 .iter()
-                .map(|p| match self.smoothing {
-                    Smoothing::ClearTypeAveraged => {
-                        ((u16::from(p[0]) + u16::from(p[1]) + u16::from(p[2]) + 1) / 3) as u8
-                    }
-                    Smoothing::Grayscale => p[1],
-                })
+                .map(|p| ((u16::from(p[0]) + u16::from(p[1]) + u16::from(p[2]) + 1) / 3) as u8)
                 .collect();
             SelectObject(self.dc, old_font);
             SelectObject(self.dc, old_bitmap);
@@ -216,28 +190,26 @@ mod tests {
     #[test]
     fn measures_and_renders_text() {
         let _guard = lock_gui_resource_tests();
-        for smoothing in [Smoothing::ClearTypeAveraged, Smoothing::Grayscale] {
-            let mut text = GdiText::new(smoothing).unwrap();
-            let (w, h) = text.measure("CLD", SPEC);
-            assert!((10..=40).contains(&w) && (10..=24).contains(&h), "{w}x{h}");
-            assert!(text.measure("999/999", SPEC).0 > text.measure("99%", SPEC).0);
-            let mask = text.render("CLD", SPEC);
-            assert_eq!((mask.width, mask.height), (w, h));
-            assert_eq!(mask.coverage.len(), (w * h) as usize);
-            assert!(mask.coverage.contains(&255) || mask.coverage.iter().any(|&v| v > 200));
-            assert!(mask.coverage.contains(&0));
-            assert_eq!(text.render("", SPEC).coverage.len(), 0);
-        }
+        let mut text = GdiText::new().unwrap();
+        let (w, h) = text.measure("CLD", SPEC);
+        assert!((10..=40).contains(&w) && (10..=24).contains(&h), "{w}x{h}");
+        assert!(text.measure("999/999", SPEC).0 > text.measure("99/9", SPEC).0);
+        let mask = text.render("CLD", SPEC);
+        assert_eq!((mask.width, mask.height), (w, h));
+        assert_eq!(mask.coverage.len(), (w * h) as usize);
+        assert!(mask.coverage.iter().any(|&v| v > 200));
+        assert!(mask.coverage.contains(&0));
+        assert_eq!(text.render("", SPEC).coverage.len(), 0);
     }
 
     #[test]
     fn rendering_does_not_leak_gdi_objects() {
         let _guard = lock_gui_resource_tests();
         // 初めて GDI を使うときに増える分を数えないように、先に一度作って壊す。
-        GdiText::new(Smoothing::ClearTypeAveraged).unwrap().render("0", SPEC);
+        GdiText::new().unwrap().render("0", SPEC);
         let before = gdi_objects();
         {
-            let mut text = GdiText::new(Smoothing::ClearTypeAveraged).unwrap();
+            let mut text = GdiText::new().unwrap();
             for i in 0..200 {
                 text.render(&format!("{i}%"), FontSpec { px: 12 + i % 3, weight: 400 });
             }

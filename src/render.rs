@@ -72,7 +72,7 @@ mod tests {
     use crate::canvas::Mask;
     use crate::layout::{FontSpec, Orientation, layout};
     use crate::poller::ServiceId;
-    use crate::view::{Bar, Fill, NumberStyle, WindowKind};
+    use crate::view::{Bar, Fill, WindowKind};
 
     /// 文字1つを幅 6・高さ 12 の塗りつぶしとみなす偽の文字。
     struct BlockText;
@@ -104,7 +104,7 @@ mod tests {
     fn draw(rows: &[RowView], dark: bool) -> (Pixmap, Layout) {
         let mut text = BlockText;
         let mut measure = |s: &str, role: FontRole| text.measure(s, font_spec(role, 96));
-        let layout = layout(Orientation::Vertical { width: 160 }, 96, rows, NumberStyle::First, &mut measure).unwrap();
+        let layout = layout(Orientation::Vertical { width: 160 }, 96, rows, &mut measure).unwrap();
         (render(rows, &layout, &Theme::for_taskbar(dark), 96, &mut BlockText), layout)
     }
 

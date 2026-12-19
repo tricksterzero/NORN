@@ -65,15 +65,6 @@ pub enum Freshness {
     Missing,
 }
 
-/// 数字の出し方。
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum NumberStyle {
-    /// 表示している最初のバー（5時間枠、それが off なら週間枠）の使用率だけ（例: `17%`）。
-    First,
-    /// 表示している全てのバーの使用率（例: `17/59`）。
-    Both,
-}
-
 /// 1つのサービスのバーの表示の on/off。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Toggles {
@@ -86,6 +77,7 @@ impl Toggles {
 }
 
 /// 1行（縦置き）・1タイル（横置き）の表示。`bars` は1本か2本。
+/// `number` は表示しているバーの使用率を、バーの順に `/` でつないだもの（例: `17/59`、値が無い枠は `--`）。
 #[derive(Debug, Clone, PartialEq)]
 pub struct RowView {
     pub service: ServiceId,
@@ -124,13 +116,7 @@ pub fn shown_percent(percent: f64) -> u32 {
 }
 
 /// 1つのサービスの行。2本とも off なら `None`（行ごと隠す）。
-pub fn row_view(
-    service: ServiceId,
-    state: &ServiceState,
-    toggles: Toggles,
-    style: NumberStyle,
-    now: i64,
-) -> Option<RowView> {
+pub fn row_view(service: ServiceId, state: &ServiceState, toggles: Toggles, now: i64) -> Option<RowView> {
     let kinds: Vec<WindowKind> = [(WindowKind::FiveHour, toggles.five_hour), (WindowKind::Weekly, toggles.weekly)]
         .into_iter()
         .filter_map(|(kind, on)| on.then_some(kind))
@@ -147,19 +133,11 @@ pub fn row_view(
             fill: percent_of(kind).map(|percent| Fill { fraction: (percent / 100.0).min(1.0), level: level(percent) }),
         })
         .collect();
-    let number_kinds = match style {
-        NumberStyle::First => &kinds[..1],
-        NumberStyle::Both => &kinds[..],
-    };
-    let numbers: Vec<String> = number_kinds
+    let number = kinds
         .iter()
         .map(|&kind| percent_of(kind).map_or(NO_VALUE.to_string(), |p| shown_percent(p).to_string()))
-        .collect();
-    let number = match style {
-        NumberStyle::First if numbers[0] == NO_VALUE => NO_VALUE.to_string(),
-        NumberStyle::First => format!("{}%", numbers[0]),
-        NumberStyle::Both => numbers.join("/"),
-    };
+        .collect::<Vec<_>>()
+        .join("/");
     let freshness = if bars.iter().all(|bar| bar.fill.is_none()) {
         Freshness::Missing
     } else if state.status == Status::Ok {
@@ -171,11 +149,8 @@ pub fn row_view(
 }
 
 /// 数字の列の幅を測るための、いちばん幅を取る数字。
-pub fn widest_number(style: NumberStyle) -> String {
-    match style {
-        NumberStyle::First => format!("{MAX_SHOWN_PERCENT}%"),
-        NumberStyle::Both => format!("{MAX_SHOWN_PERCENT}/{MAX_SHOWN_PERCENT}"),
-    }
+pub fn widest_number() -> String {
+    format!("{MAX_SHOWN_PERCENT}/{MAX_SHOWN_PERCENT}")
 }
 
 #[cfg(test)]
@@ -197,8 +172,8 @@ mod tests {
         ServiceState::default().apply(NOW - 60, Outcome::Fetched(usage))
     }
 
-    fn row(state: &ServiceState, toggles: Toggles, style: NumberStyle) -> RowView {
-        row_view(ServiceId::Claude, state, toggles, style, NOW).unwrap()
+    fn row(state: &ServiceState, toggles: Toggles) -> RowView {
+        row_view(ServiceId::Claude, state, toggles, NOW).unwrap()
     }
 
     #[test]
@@ -224,13 +199,13 @@ mod tests {
     #[test]
     fn fills_clamp_and_skip_unusable_values() {
         let state = fetched(usage(130.0, -5.0));
-        let view = row(&state, Toggles::ALL, NumberStyle::Both);
+        let view = row(&state, Toggles::ALL);
         assert_eq!(view.bars[0].fill, Some(Fill { fraction: 1.0, level: Level::High }));
         assert_eq!(view.bars[1].fill, Some(Fill { fraction: 0.0, level: Level::Low }));
         assert_eq!(view.number, "130/0");
 
         let state = fetched(usage(f64::NAN, f64::INFINITY));
-        let view = row(&state, Toggles::ALL, NumberStyle::Both);
+        let view = row(&state, Toggles::ALL);
         assert_eq!(view.bars[0].fill, None);
         assert_eq!(view.bars[1].fill, None);
         assert_eq!(view.number, "--/--");
@@ -238,36 +213,33 @@ mod tests {
     }
 
     #[test]
-    fn number_styles() {
+    fn numbers_follow_visible_bars() {
         let state = fetched(usage(17.4, 59.0));
-        assert_eq!(row(&state, Toggles::ALL, NumberStyle::First).number, "17%");
-        assert_eq!(row(&state, Toggles::ALL, NumberStyle::Both).number, "17/59");
-        let weekly_only = Toggles { five_hour: false, weekly: true };
-        assert_eq!(row(&state, weekly_only, NumberStyle::First).number, "59%");
-        assert_eq!(row(&state, weekly_only, NumberStyle::Both).number, "59");
-        assert_eq!(widest_number(NumberStyle::First), "999%");
-        assert_eq!(widest_number(NumberStyle::Both), "999/999");
+        assert_eq!(row(&state, Toggles::ALL).number, "17/59");
+        assert_eq!(row(&state, Toggles { five_hour: false, weekly: true }).number, "59");
+        assert_eq!(row(&state, Toggles { five_hour: true, weekly: false }).number, "17");
+        assert_eq!(widest_number(), "999/999");
     }
 
     #[test]
     fn toggles_choose_bars_and_hide_rows() {
         let state = fetched(usage(17.0, 59.0));
-        let five_only = row(&state, Toggles { five_hour: true, weekly: false }, NumberStyle::Both);
+        let five_only = row(&state, Toggles { five_hour: true, weekly: false });
         assert_eq!(five_only.bars.len(), 1);
         assert_eq!(five_only.bars[0].kind, WindowKind::FiveHour);
         let none = Toggles { five_hour: false, weekly: false };
-        assert_eq!(row_view(ServiceId::Codex, &state, none, NumberStyle::First, NOW), None);
+        assert_eq!(row_view(ServiceId::Codex, &state, none, NOW), None);
     }
 
     #[test]
     fn freshness_follows_status() {
         let pending = ServiceState::default();
-        let view = row(&pending, Toggles::ALL, NumberStyle::First);
+        let view = row(&pending, Toggles::ALL);
         assert_eq!(view.freshness, Freshness::Missing);
-        assert_eq!(view.number, NO_VALUE);
+        assert_eq!(view.number, "--/--");
         assert!(view.bars.iter().all(|bar| bar.fill.is_none()));
 
-        assert_eq!(row(&fetched(usage(1.0, 2.0)), Toggles::ALL, NumberStyle::First).freshness, Freshness::Current);
+        assert_eq!(row(&fetched(usage(1.0, 2.0)), Toggles::ALL).freshness, Freshness::Current);
 
         let failure = Failure::new(FailureKind::Network, "x");
         for outcome in [
@@ -278,11 +250,11 @@ mod tests {
             Outcome::Failed(failure.clone()),
         ] {
             let with_last = fetched(usage(1.0, 2.0)).apply(NOW, outcome.clone());
-            let view = row(&with_last, Toggles::ALL, NumberStyle::First);
+            let view = row(&with_last, Toggles::ALL);
             assert_eq!(view.freshness, Freshness::Stale, "{outcome:?}");
-            assert_eq!(view.number, "1%");
+            assert_eq!(view.number, "1/2");
             let without_last = ServiceState::default().apply(NOW, outcome.clone());
-            assert_eq!(row(&without_last, Toggles::ALL, NumberStyle::First).freshness, Freshness::Missing);
+            assert_eq!(row(&without_last, Toggles::ALL).freshness, Freshness::Missing);
         }
     }
 
@@ -291,13 +263,13 @@ mod tests {
         let mut stale = usage(80.0, 50.0);
         stale.five_hour.as_mut().unwrap().resets_at = Some(NOW);
         let state = fetched(stale).apply(NOW, Outcome::RateLimited { retry_after: None });
-        let view = row(&state, Toggles::ALL, NumberStyle::Both);
+        let view = row(&state, Toggles::ALL);
         assert_eq!(view.bars[0].fill, None);
         assert_eq!(view.number, "--/50");
         assert_eq!(view.freshness, Freshness::Stale);
         // 1秒前ならまだ出す。
         let mut fresh = usage(80.0, 50.0);
         fresh.five_hour.as_mut().unwrap().resets_at = Some(NOW + 1);
-        assert_eq!(row(&fetched(fresh), Toggles::ALL, NumberStyle::First).number, "80%");
+        assert_eq!(row(&fetched(fresh), Toggles::ALL).number, "80/50");
     }
 }

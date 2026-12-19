@@ -1,7 +1,7 @@
 //! 行・タイルの置き場所の計算。I/O をせず、文字の大きさは引数の関数で測る。
 //! 寸法は 96 DPI での値を決めておき、表示先の DPI で換算する。
 
-use crate::view::{ALL_LABELS, NumberStyle, RowView, widest_number};
+use crate::view::{ALL_LABELS, RowView, widest_number};
 
 /// 文字の大きさ（96 DPI でのピクセル）。
 const FONT_PX: i32 = 12;
@@ -114,13 +114,7 @@ fn stack_bars(x: i32, w: i32, y: i32, h: i32, count: usize, dpi: u32) -> Vec<Rec
 }
 
 /// 行の並びの置き場所。行が無いとき、入りきらないとき（バーの幅・タイルの高さが足りない）は `None`。
-pub fn layout(
-    orientation: Orientation,
-    dpi: u32,
-    rows: &[RowView],
-    style: NumberStyle,
-    measure: &mut Measure<'_>,
-) -> Option<Layout> {
+pub fn layout(orientation: Orientation, dpi: u32, rows: &[RowView], measure: &mut Measure<'_>) -> Option<Layout> {
     if rows.is_empty() {
         return None;
     }
@@ -128,7 +122,7 @@ pub fn layout(
         .iter()
         .map(|label| measure(label, FontRole::Label))
         .fold((0, 0), |(w, h), (lw, lh)| (w.max(lw), h.max(lh)));
-    let (number_w, number_h) = measure(&widest_number(style), FontRole::Number);
+    let (number_w, number_h) = measure(&widest_number(), FontRole::Number);
     let text_h = label_h.max(number_h);
     match orientation {
         Orientation::Vertical { width } => vertical(width, dpi, rows, label_w, number_w, text_h),
@@ -217,8 +211,8 @@ mod tests {
             .collect()
     }
 
-    fn run(orientation: Orientation, dpi: u32, counts: &[usize], style: NumberStyle) -> Option<Layout> {
-        layout(orientation, dpi, &rows(counts), style, &mut fake_measure(dpi))
+    fn run(orientation: Orientation, dpi: u32, counts: &[usize]) -> Option<Layout> {
+        layout(orientation, dpi, &rows(counts), &mut fake_measure(dpi))
     }
 
     fn inside(rect: &Rect, layout: &Layout) -> bool {
@@ -251,49 +245,47 @@ mod tests {
     fn vertical_rows_fit_and_do_not_overlap() {
         for dpi in [96, 120, 144, 192] {
             let width = scale(160, dpi);
-            for style in [NumberStyle::First, NumberStyle::Both] {
-                let layout = run(Orientation::Vertical { width }, dpi, &[2, 1, 2], style).unwrap();
-                assert_eq!(layout.width, width);
-                assert_eq!(layout.rows.len(), 3);
-                for (i, row) in layout.rows.iter().enumerate() {
-                    assert!(inside(&row.label, &layout) && inside(&row.number, &layout), "{dpi} {i}");
-                    assert!(row.label.right() < row.bars[0].x, "{dpi} {i}");
-                    assert!(row.bars[0].right() < row.number.x, "{dpi} {i}");
-                    for bar in &row.bars {
-                        assert!(inside(bar, &layout) && bar.y >= row.label.y && bar.bottom() <= row.label.bottom());
-                    }
-                    if row.bars.len() == 2 {
-                        assert!(row.bars[0].bottom() < row.bars[1].y);
-                    }
+            let layout = run(Orientation::Vertical { width }, dpi, &[2, 1, 2]).unwrap();
+            assert_eq!(layout.width, width);
+            assert_eq!(layout.rows.len(), 3);
+            for (i, row) in layout.rows.iter().enumerate() {
+                assert!(inside(&row.label, &layout) && inside(&row.number, &layout), "{dpi} {i}");
+                assert!(row.label.right() < row.bars[0].x, "{dpi} {i}");
+                assert!(row.bars[0].right() < row.number.x, "{dpi} {i}");
+                for bar in &row.bars {
+                    assert!(inside(bar, &layout) && bar.y >= row.label.y && bar.bottom() <= row.label.bottom());
                 }
-                // 行は重ならず、同じ列はそろう。
-                assert_eq!(layout.rows[0].label.bottom(), layout.rows[1].label.y);
-                assert_eq!(layout.rows[0].number.x, layout.rows[2].number.x);
-                assert_eq!(layout.rows[0].bars[0].w, layout.rows[1].bars[0].w);
+                if row.bars.len() == 2 {
+                    assert!(row.bars[0].bottom() < row.bars[1].y);
+                }
             }
+            // 行は重ならず、同じ列はそろう。
+            assert_eq!(layout.rows[0].label.bottom(), layout.rows[1].label.y);
+            assert_eq!(layout.rows[0].number.x, layout.rows[2].number.x);
+            assert_eq!(layout.rows[0].bars[0].w, layout.rows[1].bars[0].w);
         }
     }
 
     #[test]
     fn vertical_scales_with_dpi() {
-        let at_96 = run(Orientation::Vertical { width: 160 }, 96, &[2, 2], NumberStyle::First).unwrap();
-        let at_192 = run(Orientation::Vertical { width: 320 }, 192, &[2, 2], NumberStyle::First).unwrap();
+        let at_96 = run(Orientation::Vertical { width: 160 }, 96, &[2, 2]).unwrap();
+        let at_192 = run(Orientation::Vertical { width: 320 }, 192, &[2, 2]).unwrap();
         assert_eq!(at_192.height, at_96.height * 2);
         assert_eq!(at_192.rows[1].bars[1].h, at_96.rows[1].bars[1].h * 2);
     }
 
     #[test]
     fn too_narrow_or_empty_is_none() {
-        assert_eq!(run(Orientation::Vertical { width: 60 }, 96, &[2], NumberStyle::First), None);
-        assert_eq!(run(Orientation::Vertical { width: 160 }, 96, &[], NumberStyle::First), None);
-        assert_eq!(run(Orientation::Horizontal { height: 20 }, 96, &[2], NumberStyle::First), None);
+        assert_eq!(run(Orientation::Vertical { width: 60 }, 96, &[2]), None);
+        assert_eq!(run(Orientation::Vertical { width: 160 }, 96, &[]), None);
+        assert_eq!(run(Orientation::Horizontal { height: 20 }, 96, &[2]), None);
     }
 
     #[test]
     fn horizontal_tiles_fit_in_height() {
         for dpi in [96, 120, 144, 192] {
             let height = scale(48, dpi);
-            let layout = run(Orientation::Horizontal { height }, dpi, &[2, 1, 2], NumberStyle::Both).unwrap();
+            let layout = run(Orientation::Horizontal { height }, dpi, &[2, 1, 2]).unwrap();
             assert_eq!(layout.height, height);
             for row in &layout.rows {
                 assert!(inside(&row.label, &layout) && inside(&row.number, &layout));
