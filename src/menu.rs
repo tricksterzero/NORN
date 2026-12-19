@@ -49,7 +49,7 @@ fn command_of(id: i32) -> Option<Command> {
 pub struct ModalState {
     open: Cell<bool>,
     exit_pending: Cell<bool>,
-    /// 開いているメッセージボックスの持ち主（HWND の値。開いていなければ 0）。
+    /// 開いているメッセージボックスのオーナー（HWND の値。開いていなければ 0）。
     message_owner: Cell<isize>,
 }
 
@@ -88,7 +88,7 @@ impl Drop for OpenGuard<'_> {
     }
 }
 
-/// このスレッドのメッセージボックス（クラス `#32770`）のうち、持ち主が `owner` のものに閉じる要求を投げる。
+/// このスレッドのメッセージボックス（クラス `#32770`）のうち、オーナーが `owner` のものに閉じる要求を投げる。
 fn close_message_boxes(owner: HWND) {
     unsafe extern "system" fn each(window: HWND, owner: LPARAM) -> BOOL {
         let mut class = [0u16; 16];
@@ -147,7 +147,7 @@ pub fn track(
     }
     let _ = unsafe { AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null()) };
     append(menu, ID_EXIT, text(language, Text::Exit));
-    // メニューの外をクリックしたときに閉じるように、持ち主を前に出す（クリックした直後なので許される）。
+    // メニューの外をクリックしたときに閉じるように、オーナーを前に出す（クリックした直後なので許される）。
     let _ = unsafe { SetForegroundWindow(owner) };
     let id = unsafe {
         TrackPopupMenu(menu, TPM_RETURNCMD | TPM_RIGHTBUTTON | TPM_NONOTIFY, point.x, point.y, Some(0), owner, None)
@@ -251,7 +251,7 @@ mod tests {
         let state: &'static ModalState = Box::leak(Box::default());
         let owner = owner_window();
         TEST.with(|test| *test.borrow_mut() = Some((state, owner, Vec::new())));
-        // メニューの間も処理されるよう、持ち主のウィンドウのタイマーにする。
+        // メニューの間も処理されるよう、オーナーのウィンドウのタイマーにする。
         unsafe { SetTimer(Some(owner), 1, 300, Some(on_timer)) };
         let picked = track(owner, state, Language::Ja, POINT { x: 10, y: 10 }, Some("v9.9.9"));
         let events = TEST.with(|test| test.borrow_mut().take().map(|(_, _, events)| events)).unwrap();

@@ -105,7 +105,7 @@ fn is_visible(hwnd: HWND) -> bool {
     unsafe { IsWindowVisible(hwnd) }.as_bool()
 }
 
-/// `child` の矩形を、タスクバーのクライアント座標で。
+/// `child` の矩形（タスクバーのクライアント座標）。
 fn child_rect(taskbar: HWND, child: HWND) -> Option<Rect> {
     Some(screen_to_client(taskbar, window_rect(child)?))
 }

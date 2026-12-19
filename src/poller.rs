@@ -73,7 +73,7 @@ impl Poller {
     }
 
     /// 取得の間隔によらず、全てのサービスを今すぐ取得するよう頼む（待たない）。429 の待ちの間のサービスは取得しない。
-    /// 取得の途中なら、その巡が終わってから取得する。
+    /// 取得の途中なら、今の1巡が終わってから取得する。
     pub fn refresh(&self) {
         let _ = self.requests.send(Request::Refresh);
     }
@@ -91,13 +91,13 @@ impl Drop for Poller {
     }
 }
 
-/// 毒されていても中身を使う（取得のスレッドが途中で落ちても、それまでの状態は読める）。
+/// ポイズニングされていても中身を使う（取得のスレッドが途中でパニックしても、それまでの状態は読める）。
 fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
 }
 
 fn run(mut sources: Sources, env: Environment, shared: Shared, received: mpsc::Receiver<Request>) {
-    // 今すぐ取得する巡か（`Request::Refresh` を受けた次の巡）。
+    // 今すぐ取得する1巡か（`Request::Refresh` を受けた次の1巡）。
     let mut refresh = false;
     loop {
         let this_pass_refreshes = std::mem::take(&mut refresh);

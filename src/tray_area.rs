@@ -49,7 +49,7 @@ fn is_tray_element(class_name: &str, offscreen: bool, rect: Rect) -> bool {
     class_name.starts_with(TRAY_CLASS_PREFIX) && !offscreen && rect.w > 0 && rect.h > 0
 }
 
-/// 読み取りのスレッドへの依頼口。落とすと、スレッドは今の読み取りを終えてから止まる（止まるのは待たない）。
+/// 読み取りのスレッドへの依頼口。捨てると、スレッドは今の読み取りを終えてから止まる（止まるのは待たない）。
 pub struct TrayAreaReader {
     requests: Sender<isize>,
     results: Receiver<Reading>,

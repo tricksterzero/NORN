@@ -1,4 +1,4 @@
-//! 新しいバージョンの確認。GitHub の最新リリース（先行リリースと下書きを除く）のタグを、今のバージョンと比べる。
+//! 新しいバージョンの確認。GitHub の最新リリース（先行リリースとドラフトを除く）のタグを、今のバージョンと比べる。
 //!
 //! 確認は別のスレッドで行い、起動時と、その後は前回の確認から24時間ごと（接続できないときとサーバーのエラーの
 //! ときは1時間後）に繰り返す。結果は呼び出し側の関数に渡す（UI のスレッドでは待たない）。
@@ -119,12 +119,12 @@ pub fn describe(check: &Check) -> String {
     }
 }
 
-/// 最新リリースを確かめる先。
+/// 最新リリースの確認先。
 pub trait LatestSource: Send {
     fn check(&mut self) -> Check;
 }
 
-/// 確認の先を作る（確認を on にするたびに作る）。
+/// 確認先を作る（確認を on にするたびに作る）。
 pub type NewSource = Box<dyn Fn() -> Box<dyn LatestSource>>;
 
 /// GitHub の API に問い合わせる（認証なし）。
@@ -285,7 +285,7 @@ mod tests {
         assert!(head.contains("Accept: application/vnd.github+json\r\n"), "{head}");
     }
 
-    /// 呼ばれた回数を数える確認の先。
+    /// 呼ばれた回数を数える確認先。
     struct Counting(Arc<Mutex<u32>>);
 
     impl LatestSource for Counting {

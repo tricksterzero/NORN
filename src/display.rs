@@ -60,7 +60,7 @@ fn is_chosen(choice: &TaskbarChoice, is_main: bool, monitor_id: Option<&str>) ->
 }
 
 /// 表示するタスクバー（`taskbars` の中の位置）と、モニターの指定の代わりにメインを使ったか。
-/// `taskbars` はタスクバーごとの（メインか、モニターの識別子）。指定したモニターのタスクバーが無い間
+/// `taskbars` は、タスクバーごとの「メインか」と「モニターの識別子」の組。指定したモニターのタスクバーが無い間
 /// （未接続など）は、メインのタスクバーに出す。設定は変えないので、そのモニターのタスクバーが現れたら戻る。
 fn choose(choice: &TaskbarChoice, taskbars: &[(bool, Option<&str>)]) -> (Vec<usize>, bool) {
     let positions = |pick: &dyn Fn(bool, Option<&str>) -> bool| {
@@ -242,7 +242,7 @@ impl Display {
             all.iter().map(|t| (t.is_main, t.monitor.as_ref().map(|m| m.id.as_str()))).collect();
         let (positions, instead) = choose(&self.choice, &kinds);
         let taskbars: Vec<&Taskbar> = positions.iter().map(|&i| &all[i]).collect();
-        // 壊れたバーと、選んだタスクバーに無いバーを外す（落とすと壊す）。
+        // 壊れたバーと、選んだタスクバーに無いバーを外す（捨てると壊す）。
         self.bars.retain(|bar| bar.is_alive() && taskbars.iter().any(|t| t.hwnd == bar.parent()));
         self.drawn.retain(|key, _| taskbars.iter().any(|t| t.hwnd.0 as isize == *key));
         if taskbars.is_empty() {

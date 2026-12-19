@@ -87,7 +87,7 @@ mod tests {
 
     #[test]
     fn main_taskbar_of_this_pc_yields_to_winstats() {
-        // 2026-12-19 のこの PC のメインのタスクバー（縦置き、幅 160）。
+        // 実機で読んだメインのタスクバー（縦置き、幅 160）。
         let placed = place(&vertical(Some(1137), vec![NOTIFY, WINSTATS]), 66);
         assert_eq!(placed, Some(Rect { x: 0, y: 1010, w: 160, h: 66 }));
         // winstats が無ければ通知領域のすぐ上。
@@ -154,7 +154,7 @@ mod tests {
 
     #[test]
     fn tray_area_becomes_the_anchor() {
-        // 2026-12-19 のこの PC の下のサブのタスクバー（高さ 1080、時計が y=1036〜1072）。
+        // 実機で読んだ下のサブのタスクバー（高さ 1080、時計が y=1036〜1072）。
         let clock = Rect { x: 19, y: 1036, w: 122, h: 36 };
         let secondary = Surroundings { width: 160, height: 1080, anchor: None, avoid: vec![] }.with_tray_area(&[clock]);
         assert_eq!(secondary.anchor, Some(1036));

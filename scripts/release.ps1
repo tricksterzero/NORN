@@ -367,7 +367,7 @@ try {
     # テストとビルドには --locked を付け、コミットした Cargo.lock の依存関係のバージョンのままで行う（Cargo.lock を書き換える
     # 必要があれば、コンパイルを始める前に止まる）
 
-    Write-Step 'テスト（cargo test。配布のビルドと同じく CRT の静的リンクと CFG の指定で。終わるまでキーボードとマウスを操作しない）'
+    Write-Step 'テスト（cargo test。CRT の静的リンクと CFG を配布のビルドと同じく指定）。終わるまでキーボードとマウスを操作しないでください'
     $env:CARGO_ENCODED_RUSTFLAGS = $hardening
     try {
         Invoke-Checked 'cargo test' { cargo test --locked }

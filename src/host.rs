@@ -92,7 +92,7 @@ struct HostContext {
     settings: RefCell<Option<SettingsWindow>>,
     /// 開いているポップアップ。
     popup: RefCell<Option<PopupWindow>>,
-    /// 新しいバージョンの確認の先を作る（確認を on にするたびに作る）。
+    /// 新しいバージョンの確認先を作る（確認を on にするたびに作る）。
     latest: NewSource,
     /// 確認のスレッド（確認が off なら `None`）。
     checker: RefCell<Option<Checker>>,
@@ -403,7 +403,7 @@ pub struct Options {
     pub taskbar_override: Option<TaskbarChoice>,
     /// メニューとダイアログの言語。
     pub language: Language,
-    /// 新しいバージョンの確認の先を作る。
+    /// 新しいバージョンの確認先を作る。
     pub latest: NewSource,
     /// 自動起動を登録するキー（`HKEY_CURRENT_USER` の下）。
     pub autostart_key: String,
@@ -635,7 +635,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
             }
             unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
         }
-        // `TaskbarCreated` は実行時に決まる値なので、定数の腕には書けない。
+        // `TaskbarCreated` は実行時に決まる値なので、定数のアームには書けない。
         _ if msg != 0 && context(hwnd).is_some_and(|context| msg == context.taskbar_created) => {
             if let Some(context) = context(hwnd) {
                 context.on_taskbar_created();
