@@ -6,6 +6,9 @@ fn main() {
     println!("cargo:rerun-if-changed=res/settings.rc");
     println!("cargo:rerun-if-changed=res/resource.h");
     println!("cargo:rerun-if-changed=res/app.manifest");
+    // バージョンは Cargo.toml の version から（version.h）
+    println!("cargo:rerun-if-changed=Cargo.toml");
+    generate_version_header();
     embed_resource::compile("res/app.rc", embed_resource::NONE).manifest_required().unwrap();
     generate_resource_ids();
     limit_import_search_to_system32();
@@ -28,6 +31,25 @@ fn limit_import_search_to_system32() {
     if std::env::var("CARGO_CFG_TARGET_ENV").as_deref() == Ok("msvc") {
         println!("cargo:rustc-link-arg-bins=/DEPENDENTLOADFLAG:0x800");
     }
+}
+
+/// `OUT_DIR/version.h` に Cargo.toml の version を書く（`res/app.rc` の VERSIONINFO が読む。
+/// embed-resource は `OUT_DIR` を rc.exe の include の検索パスに加える）。
+fn generate_version_header() {
+    let part = |name: &str| -> u16 {
+        let value = std::env::var(name).unwrap();
+        value.parse().unwrap_or_else(|_| panic!("{name} is not a number from 0 to 65535: {value}"))
+    };
+    let (major, minor, patch) =
+        (part("CARGO_PKG_VERSION_MAJOR"), part("CARGO_PKG_VERSION_MINOR"), part("CARGO_PKG_VERSION_PATCH"));
+    let header = format!(
+        "// build.rs generates this from the version in Cargo.toml. Do not edit.\n\
+         #define NORN_VERSION_BIN {major},{minor},{patch},0\n\
+         #define NORN_FILE_VERSION_STR \"{major}.{minor}.{patch}.0\"\n\
+         #define NORN_PRODUCT_VERSION_STR \"{major}.{minor}.{patch}\"\n"
+    );
+    let path = Path::new(&std::env::var("OUT_DIR").unwrap()).join("version.h");
+    std::fs::write(path, header).unwrap();
 }
 
 /// `res/resource.h` の `#define 名前 数` から、Rust の定数（`OUT_DIR/resource_ids.rs`）を作る（ID の元は
