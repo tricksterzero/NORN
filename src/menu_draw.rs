@@ -10,15 +10,12 @@ use std::ffi::c_void;
 
 use windows::Win32::Foundation::{COLORREF, HWND, LPARAM, POINT, RECT};
 use windows::Win32::Graphics::Gdi::{
-    COLOR_3DHIGHLIGHT, COLOR_3DSHADOW, COLOR_GRAYTEXT, COLOR_HIGHLIGHT, COLOR_HIGHLIGHTTEXT, COLOR_MENU,
-    COLOR_MENUTEXT, CreateFontIndirectW, DEFAULT_GUI_FONT, DT_CALCRECT, DT_HIDEPREFIX, DT_SINGLELINE, DT_VCENTER,
-    DeleteObject, DrawTextW, FillRect, GetDC, GetStockObject, GetSysColor, GetSysColorBrush, HDC, HFONT,
-    MONITOR_DEFAULTTONEAREST, MonitorFromPoint, ReleaseDC, RestoreDC, SYS_COLOR_INDEX, SaveDC, SelectObject, SetBkMode,
-    SetTextColor, TRANSPARENT,
+    COLOR_3DHIGHLIGHT, COLOR_3DSHADOW, COLOR_HIGHLIGHT, COLOR_HIGHLIGHTTEXT, COLOR_MENU, COLOR_MENUTEXT,
+    CreateFontIndirectW, DEFAULT_GUI_FONT, DT_CALCRECT, DT_SINGLELINE, DT_VCENTER, DeleteObject, DrawTextW, FillRect,
+    GetDC, GetStockObject, GetSysColor, GetSysColorBrush, HDC, HFONT, MONITOR_DEFAULTTONEAREST, MonitorFromPoint,
+    ReleaseDC, RestoreDC, SYS_COLOR_INDEX, SaveDC, SelectObject, SetBkMode, SetTextColor, TRANSPARENT,
 };
-use windows::Win32::UI::Controls::{
-    DRAWITEMSTRUCT, MEASUREITEMSTRUCT, ODS_DISABLED, ODS_GRAYED, ODS_NOACCEL, ODS_SELECTED, ODT_MENU,
-};
+use windows::Win32::UI::Controls::{DRAWITEMSTRUCT, MEASUREITEMSTRUCT, ODS_SELECTED, ODT_MENU};
 use windows::Win32::UI::HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI, SystemParametersInfoForDpi};
 use windows::Win32::UI::WindowsAndMessaging::{
     AppendMenuW, CreatePopupMenu, DestroyMenu, HMENU, MF_OWNERDRAW, MF_SEPARATOR, NONCLIENTMETRICSW,
@@ -104,6 +101,10 @@ fn dpi_at(point: POINT) -> u32 {
 pub struct OwnerDrawnMenu {
     menu: HMENU,
     /// 項目のアドレスをメニューの `itemData` に渡すので、`Vec` が伸びても中身が動かないよう `Box` に入れる。
+    #[expect(
+        clippy::vec_box,
+        reason = "項目のアドレスをメニューの itemData に渡すので、Vec が伸びても中身を動かさない"
+    )]
     items: Vec<Box<ItemData>>,
     font: MenuFont,
     dpi: u32,
@@ -165,16 +166,12 @@ struct ItemColors {
     text: SYS_COLOR_INDEX,
 }
 
-fn item_colors(selected: bool, grayed: bool) -> ItemColors {
-    let background = if selected { COLOR_HIGHLIGHT } else { COLOR_MENU };
-    let text = if grayed {
-        COLOR_GRAYTEXT
-    } else if selected {
-        COLOR_HIGHLIGHTTEXT
+fn item_colors(selected: bool) -> ItemColors {
+    if selected {
+        ItemColors { background: COLOR_HIGHLIGHT, text: COLOR_HIGHLIGHTTEXT }
     } else {
-        COLOR_MENUTEXT
-    };
-    ItemColors { background, text }
+        ItemColors { background: COLOR_MENU, text: COLOR_MENUTEXT }
+    }
 }
 
 /// 描くときと同じフォントで、文字の幅と高さを測る。
@@ -240,8 +237,7 @@ pub unsafe fn on_draw_item(lparam: LPARAM) -> bool {
 unsafe fn paint(data: &ItemData, hdc: HDC, rect: RECT, state: u32) {
     let dpi = data.dpi;
     let selected = state & ODS_SELECTED.0 != 0 && data.kind == Kind::Command;
-    let grayed = state & (ODS_GRAYED.0 | ODS_DISABLED.0) != 0;
-    let colors = item_colors(selected, grayed);
+    let colors = item_colors(selected);
     unsafe {
         FillRect(hdc, &rect, GetSysColorBrush(colors.background));
         match data.kind {
@@ -265,12 +261,8 @@ unsafe fn paint(data: &ItemData, hdc: HDC, rect: RECT, state: u32) {
                     right: rect.right - scale(TEXT_RIGHT, dpi),
                     bottom: rect.bottom,
                 };
-                let mut flags = DT_SINGLELINE | DT_VCENTER;
-                if state & ODS_NOACCEL.0 != 0 {
-                    flags |= DT_HIDEPREFIX;
-                }
                 let mut text = data.text.clone();
-                DrawTextW(hdc, &mut text, &mut text_rect, flags);
+                DrawTextW(hdc, &mut text, &mut text_rect, DT_SINGLELINE | DT_VCENTER);
             }
         }
     }
@@ -302,11 +294,9 @@ mod tests {
     use super::*;
 
     #[test]
-    fn colors_follow_selection_and_gray_state() {
-        assert_eq!(item_colors(false, false), ItemColors { background: COLOR_MENU, text: COLOR_MENUTEXT });
-        assert_eq!(item_colors(true, false), ItemColors { background: COLOR_HIGHLIGHT, text: COLOR_HIGHLIGHTTEXT });
-        assert_eq!(item_colors(false, true), ItemColors { background: COLOR_MENU, text: COLOR_GRAYTEXT });
-        assert_eq!(item_colors(true, true), ItemColors { background: COLOR_HIGHLIGHT, text: COLOR_GRAYTEXT });
+    fn colors_follow_selection() {
+        assert_eq!(item_colors(false), ItemColors { background: COLOR_MENU, text: COLOR_MENUTEXT });
+        assert_eq!(item_colors(true), ItemColors { background: COLOR_HIGHLIGHT, text: COLOR_HIGHLIGHTTEXT });
     }
 
     #[test]
