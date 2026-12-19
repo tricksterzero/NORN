@@ -19,7 +19,7 @@ pub fn idle_secs() -> u64 {
     u64::from(now.wrapping_sub(info.dwTime)) / 1000
 }
 
-/// 今の操作の様子。ロック中の検出はウィンドウ（セッションの通知）と合わせて足す。
-pub fn current_activity() -> Activity {
-    Activity { idle_secs: idle_secs(), locked: false }
+/// 今の操作の様子。`locked` は画面ロック中か（ウィンドウが受けるセッションの通知で知る）。
+pub fn current_activity(locked: bool) -> Activity {
+    Activity { idle_secs: idle_secs(), locked }
 }

@@ -117,19 +117,34 @@ fn run(mut sources: Sources, env: Environment, shared: Shared, received: mpsc::R
             let next = current.apply(now, outcome);
             lock(&shared)[index].1 = next;
             (env.on_change)();
-            match received.try_recv() {
-                Ok(Request::Refresh) => refresh = true,
-                Err(mpsc::TryRecvError::Empty) => {}
-                Ok(Request::Stop) | Err(mpsc::TryRecvError::Disconnected) => return,
+            match drain(&received, refresh) {
+                Some(requested) => refresh = requested,
+                None => return,
             }
         }
         if refresh {
             continue;
         }
-        match received.recv_timeout(env.tick) {
-            Ok(Request::Refresh) => refresh = true,
-            Err(mpsc::RecvTimeoutError::Timeout) => {}
+        let requested = match received.recv_timeout(env.tick) {
+            Ok(Request::Refresh) => true,
+            Err(mpsc::RecvTimeoutError::Timeout) => false,
             Ok(Request::Stop) | Err(mpsc::RecvTimeoutError::Disconnected) => return,
+        };
+        match drain(&received, requested) {
+            Some(requested) => refresh = requested,
+            None => return,
+        }
+    }
+}
+
+/// 届いている依頼を全て読む。止める依頼があるか送り手が無くなっていれば `None`（今すぐ取得する依頼より優先する）。
+/// そうでなければ、`refresh` か、今すぐ取得する依頼が1つでもあったか（いくつあっても1巡にまとめる）。
+fn drain(received: &mpsc::Receiver<Request>, mut refresh: bool) -> Option<bool> {
+    loop {
+        match received.try_recv() {
+            Ok(Request::Refresh) => refresh = true,
+            Err(mpsc::TryRecvError::Empty) => return Some(refresh),
+            Ok(Request::Stop) | Err(mpsc::TryRecvError::Disconnected) => return None,
         }
     }
 }
@@ -287,6 +302,82 @@ mod tests {
             changed.recv_timeout(Duration::from_secs(5)).unwrap();
         }
         assert_eq!(*lock(&limited), vec![1000, 1060]);
+    }
+
+    /// 取得を始めた回数を数え、`hold` に1つ届くまで取得を終えない。
+    struct Gated {
+        started: Arc<Mutex<u32>>,
+        hold: mpsc::Receiver<()>,
+    }
+
+    impl Source for Gated {
+        fn fetch(&mut self, _now: i64) -> Outcome {
+            *lock(&self.started) += 1;
+            let _ = self.hold.recv_timeout(Duration::from_secs(10));
+            Outcome::Fetched(Usage::default())
+        }
+    }
+
+    /// `started` が `count` になるまで待つ。
+    fn wait_until_started(started: &Mutex<u32>, count: u32) {
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while *lock(started) < count {
+            assert!(Instant::now() < deadline, "fetch did not start");
+            thread::sleep(Duration::from_millis(5));
+        }
+    }
+
+    /// 取得のスレッドが終わる（`on_change` の送り手を捨てる）まで待つ。
+    fn wait_until_stopped(changed: &mpsc::Receiver<()>) {
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while !matches!(changed.recv_timeout(Duration::from_millis(50)), Err(mpsc::RecvTimeoutError::Disconnected)) {
+            assert!(Instant::now() < deadline, "the thread did not stop");
+        }
+    }
+
+    #[test]
+    fn refreshes_requested_during_a_fetch_make_one_pass() {
+        let started = Arc::new(Mutex::new(0));
+        let (release, hold) = mpsc::channel();
+        let (changes, changed) = mpsc::channel();
+        let poller = Poller::start(
+            vec![(ServiceId::Claude, Box::new(Gated { started: started.clone(), hold }))],
+            env(Arc::new(AtomicI64::new(1000)), changes),
+        );
+        // 最初の取得の途中に、今すぐ取得する依頼が2つ届く。
+        wait_until_started(&started, 1);
+        poller.refresh();
+        poller.refresh();
+        release.send(()).unwrap();
+        wait_until_started(&started, 2);
+        // 3回目の取得が始まっても待たされないよう、先に通しておく。
+        release.send(()).unwrap();
+        release.send(()).unwrap();
+        drop(poller);
+        wait_until_stopped(&changed);
+        assert_eq!(*lock(&started), 2);
+    }
+
+    #[test]
+    fn stop_after_refresh_is_not_delayed_by_the_next_service() {
+        let started = Arc::new(Mutex::new(0));
+        let codex = Arc::new(Mutex::new(Vec::new()));
+        let (release, hold) = mpsc::channel();
+        let (changes, changed) = mpsc::channel();
+        let poller = Poller::start(
+            vec![
+                (ServiceId::Claude, Box::new(Gated { started: started.clone(), hold })),
+                (ServiceId::Codex, Box::new(Counting { calls: codex.clone(), hold: None })),
+            ],
+            env(Arc::new(AtomicI64::new(1000)), changes),
+        );
+        // Claude の取得の途中に、今すぐ取得と止める依頼が続けて届く。
+        wait_until_started(&started, 1);
+        poller.refresh();
+        drop(poller);
+        release.send(()).unwrap();
+        wait_until_stopped(&changed);
+        assert!(lock(&codex).is_empty());
     }
 
     #[test]

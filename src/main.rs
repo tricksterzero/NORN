@@ -90,7 +90,8 @@ fn fetch_once(services: &[ServiceId]) -> Result<(), String> {
         sources,
         Environment {
             clock: Box::new(time::now_unix),
-            activity: Box::new(idle::current_activity),
+            // 1回の取得では間隔を使わないので、ロック中かは見ない。
+            activity: Box::new(|| idle::current_activity(false)),
             on_change: Box::new(move || {
                 let _ = changes.send(());
             }),

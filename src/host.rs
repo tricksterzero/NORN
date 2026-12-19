@@ -14,17 +14,23 @@
 //! 一緒に壊れる。ポップアップは、バーの左クリックで開き、開いているときの同じバーの左クリックで閉じる。
 //! 新しいバージョンの確認は別のスレッドで行い、結果を置いて `WM_NORN_UPDATE` を投げる。新しいバージョンがあれば、
 //! ポップアップとメニューに出す。メニューから選ぶと、更新の案内（ページを開く・winget のコマンド）を出す。
+//! 画面ロックとその解除はセッションの通知（`WM_WTSSESSION_CHANGE`）で知り、取得のスレッドと共有するフラグに置く。
 
 use std::cell::{Cell, RefCell};
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
 use windows::Win32::Foundation::{HINSTANCE, HWND, LPARAM, LRESULT, POINT, WPARAM};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows::Win32::System::RemoteDesktop::{
+    NOTIFY_FOR_THIS_SESSION, WTSRegisterSessionNotification, WTSUnRegisterSessionNotification,
+};
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GWLP_USERDATA, GetMessageW, GetWindowLongPtrW,
     MSG, PostMessageW, PostQuitMessage, RegisterClassExW, RegisterWindowMessageW, SetTimer, SetWindowLongPtrW,
-    TranslateMessage, WM_APP, WM_CLOSE, WM_DESTROY, WM_NCDESTROY, WM_TIMER, WNDCLASSEXW, WS_EX_TOOLWINDOW, WS_POPUP,
+    TranslateMessage, WM_APP, WM_CLOSE, WM_DESTROY, WM_NCDESTROY, WM_TIMER, WM_WTSSESSION_CHANGE, WNDCLASSEXW,
+    WS_EX_TOOLWINDOW, WS_POPUP, WTS_SESSION_LOCK, WTS_SESSION_UNLOCK,
 };
 use windows::core::{PCWSTR, w};
 
@@ -98,6 +104,8 @@ struct HostContext {
     autostart_key: String,
     /// ページをブラウザーで開く（模擬の起動では、開かずにログに書く）。
     open_url: OpenUrl,
+    /// 画面ロック中か（取得のスレッドが取得の間隔を決めるのに読む）。
+    locked: Arc<AtomicBool>,
 }
 
 /// `text` が `last` と違えば、ログに書いて覚える。
@@ -461,11 +469,13 @@ pub fn run(sources: Sources, options: Options) -> Result<(), String> {
             return Err(message);
         }
     };
+    let locked = Arc::new(AtomicBool::new(false));
+    let locked_for_poller = Arc::clone(&locked);
     let poller = Poller::start(
         sources,
         Environment {
             clock: Box::new(time::now_unix),
-            activity: Box::new(idle::current_activity),
+            activity: Box::new(move || idle::current_activity(locked_for_poller.load(Ordering::Relaxed))),
             on_change: Box::new(move || post(WM_NORN_STATE)),
             tick: poller::tick_for(fixed_interval_secs.map(i64::from)),
             fixed_interval_secs: fixed_interval_secs.map(i64::from),
@@ -491,8 +501,13 @@ pub fn run(sources: Sources, options: Options) -> Result<(), String> {
         newer: RefCell::new(None),
         autostart_key,
         open_url,
+        locked,
     }));
     unsafe { SetWindowLongPtrW(hwnd, GWLP_USERDATA, raw_context as isize) };
+    // 登録できなくても、操作が無い間の判定で間隔は延びるので、ログに書いて続ける。
+    if let Err(e) = unsafe { WTSRegisterSessionNotification(hwnd, NOTIFY_FOR_THIS_SESSION) } {
+        log::line(&format!("WTSRegisterSessionNotification: {e}"));
+    }
     // 取得を待たずに、未取得の状態で一度置く。
     if let Some(context) = context(hwnd) {
         context.update();
@@ -591,11 +606,21 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
             close(hwnd);
             LRESULT(0)
         }
+        WM_WTSSESSION_CHANGE if matches!(wparam.0 as u32, WTS_SESSION_LOCK | WTS_SESSION_UNLOCK) => {
+            if let Some(context) = context(hwnd) {
+                let locked = wparam.0 as u32 == WTS_SESSION_LOCK;
+                context.locked.store(locked, Ordering::Relaxed);
+                log::line(if locked { "session locked" } else { "session unlocked" });
+            }
+            LRESULT(0)
+        }
         WM_DESTROY => {
             debug_assert!(
                 !context(hwnd).is_some_and(|context| context.modal.is_open()),
                 "destroyed while the menu is open"
             );
+            // 登録していなければ失敗するだけなので、結果は見ない。
+            let _ = unsafe { WTSUnRegisterSessionNotification(hwnd) };
             unsafe { PostQuitMessage(0) };
             LRESULT(0)
         }

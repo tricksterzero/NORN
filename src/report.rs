@@ -6,7 +6,8 @@ use crate::usage::Window;
 
 fn describe_window(name: &str, window: &Window, now: i64) -> String {
     let reset = match window.resets_at {
-        Some(at) => format!("resets in {} min", (at - now).max(0) / 60),
+        Some(at) if at <= now => "reset time passed".to_string(),
+        Some(at) => format!("resets in {} min", (at - now) / 60),
         None => "no reset time".to_string(),
     };
     format!("  {name}: {:.1}% ({reset})", window.percent)
@@ -56,14 +57,17 @@ mod tests {
             describe_all(&[(ServiceId::Codex, state)], 0),
             "Codex:\n  status: Ok\n  5-hour: 12.0% (resets in 60 min)\n  weekly: 105.0% (no reset time)"
         );
-        // リセット時刻を過ぎていたら 0 分。
-        let past = ServiceState::default().apply(
+        // リセット時刻を過ぎた枠と、残り1分未満の枠を書き分ける。
+        let state = ServiceState::default().apply(
             0,
             Outcome::Fetched(Usage {
-                five_hour: Some(Window { percent: 1.0, resets_at: Some(10) }),
+                five_hour: Some(Window { percent: 1.0, resets_at: Some(100) }),
                 ..Usage::default()
             }),
         );
-        assert!(describe(&past, 100).contains("resets in 0 min"));
+        assert!(describe(&state, 41).contains("(resets in 0 min)"));
+        assert!(describe(&state, 99).contains("(resets in 0 min)"));
+        assert!(describe(&state, 100).contains("(reset time passed)"));
+        assert!(describe(&state, 1000).contains("(reset time passed)"));
     }
 }
