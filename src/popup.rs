@@ -636,7 +636,7 @@ mod tests {
     fn status_with_and_without_last_value() {
         let limited = fetched().apply(now(), Outcome::RateLimited { retry_after: Some(60) });
         let section = one(limited, Language::Ja);
-        assert_eq!(section.status.as_deref(), Some("制限中 · 09:00 時点"));
+        assert_eq!(section.status.as_deref(), Some("問い合わせ制限中 · 09:00 時点"));
         assert!(section.faded);
         assert_eq!(section.fetched, None);
         assert_eq!(section.windows.len(), 3);
