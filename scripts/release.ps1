@@ -308,7 +308,8 @@ try {
     }
     $head = Get-GitLine @('rev-parse', 'HEAD')
     # origin が無ければ（リポジトリを作る前のドラフトなど）、origin との照合を飛ばす
-    $hasOrigin = @(Invoke-Git @('remote')) -contains 'origin'
+    $remotes = Invoke-Git @('remote')
+    $hasOrigin = $remotes -ccontains 'origin'
     $repo = $null
     if (-not $hasOrigin) {
         Stop-OrWarn 'リモートのリポジトリ origin がありません（origin との照合を飛ばします）'
