@@ -59,6 +59,20 @@ fn is_chosen(choice: &TaskbarChoice, is_main: bool, monitor_id: Option<&str>) ->
     }
 }
 
+/// 表示するタスクバー（`taskbars` の中の位置）と、モニターの指定の代わりにメインを使ったか。
+/// `taskbars` はタスクバーごとの（メインか、モニターの識別子）。指定したモニターのタスクバーが無い間
+/// （未接続など）は、メインのタスクバーに出す。設定は変えないので、そのモニターのタスクバーが現れたら戻る。
+fn choose(choice: &TaskbarChoice, taskbars: &[(bool, Option<&str>)]) -> (Vec<usize>, bool) {
+    let positions = |pick: &dyn Fn(bool, Option<&str>) -> bool| {
+        taskbars.iter().enumerate().filter(|(_, (is_main, id))| pick(*is_main, *id)).map(|(i, _)| i).collect::<Vec<_>>()
+    };
+    let chosen = positions(&|is_main, id| is_chosen(choice, is_main, id));
+    if chosen.is_empty() && matches!(choice, TaskbarChoice::Monitor(_)) {
+        return (positions(&|is_main, _| is_main), true);
+    }
+    (chosen, false)
+}
+
 /// ログに書くタスクバーの名前。
 fn taskbar_label(taskbar: &Taskbar) -> String {
     let kind = if taskbar.is_main { "main" } else { "secondary" };
@@ -220,11 +234,14 @@ impl Display {
         for (hwnd, _) in &windows {
             self.monitors.entry(hwnd.0 as isize).or_insert_with(|| taskbar::monitor_of(*hwnd));
         }
-        let taskbars: Vec<Taskbar> = windows
+        let all: Vec<Taskbar> = windows
             .into_iter()
             .map(|(hwnd, is_main)| Taskbar { hwnd, is_main, monitor: self.monitors[&(hwnd.0 as isize)].clone() })
-            .filter(|t| is_chosen(&self.choice, t.is_main, t.monitor.as_ref().map(|m| m.id.as_str())))
             .collect();
+        let kinds: Vec<(bool, Option<&str>)> =
+            all.iter().map(|t| (t.is_main, t.monitor.as_ref().map(|m| m.id.as_str()))).collect();
+        let (positions, instead) = choose(&self.choice, &kinds);
+        let taskbars: Vec<&Taskbar> = positions.iter().map(|&i| &all[i]).collect();
         // 壊れたバーと、選んだタスクバーに無いバーを外す（落とすと壊す）。
         self.bars.retain(|bar| bar.is_alive() && taskbars.iter().any(|t| t.hwnd == bar.parent()));
         self.drawn.retain(|key, _| taskbars.iter().any(|t| t.hwnd.0 as isize == *key));
@@ -234,6 +251,7 @@ impl Display {
         let dark = taskbar::is_dark();
         let rows = rows(states, &self.bars_shown, now);
         let theme = format!("theme: {}", if dark { "dark" } else { "light" });
+        let instead = instead.then(|| format!("taskbar: {:?} is not found; using the main taskbar", self.choice));
         let placed = taskbars.iter().map(|taskbar| {
             let shown = self.show_on(taskbar.hwnd, &rows, dark);
             if !matches!(shown, Shown::Placed(_)) {
@@ -244,7 +262,7 @@ impl Display {
             }
             format!("{}: {shown}", taskbar_label(taskbar))
         });
-        std::iter::once(theme).chain(placed).collect()
+        std::iter::once(theme).chain(instead).chain(placed).collect()
     }
 
     fn show_on(&mut self, taskbar: HWND, rows: &[RowView], dark: bool) -> Shown {
@@ -338,6 +356,20 @@ mod tests {
         assert!(!is_chosen(&monitor, false, None));
         // 部分一致では選ばない。
         assert!(!is_chosen(&monitor, false, Some(r"\\?\DISPLAY#DELF016#10")));
+    }
+
+    #[test]
+    fn missing_monitor_falls_back_to_the_main_taskbar() {
+        let taskbars = [(false, Some("A")), (true, Some("M")), (false, None)];
+        let monitor = |id: &str| TaskbarChoice::Monitor(id.to_string());
+        assert_eq!(choose(&monitor("A"), &taskbars), (vec![0], false));
+        // 指定したモニターのタスクバーが無ければ、メインに出す。
+        assert_eq!(choose(&monitor("GONE"), &taskbars), (vec![1], true));
+        assert_eq!(choose(&TaskbarChoice::Main, &taskbars), (vec![1], false));
+        assert_eq!(choose(&TaskbarChoice::All, &taskbars), (vec![0, 1, 2], false));
+        // メインのタスクバーも無ければ、どこにも出さない。
+        assert_eq!(choose(&monitor("GONE"), &[(false, Some("A"))]), (vec![], true));
+        assert_eq!(choose(&monitor("A"), &[]), (vec![], true));
     }
 
     #[test]
