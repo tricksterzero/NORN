@@ -101,7 +101,7 @@ mod tests {
     fn unexpected_limits_shape_does_not_hide_windows() {
         for limits in [
             r#""limits": {"weekly": 1}"#,
-            r#""limits": [1, "x", null, {"group": "weekly", "scope": "model"}, {"group": "weekly", "percent": "7"}]"#,
+            r#""limits": [1, "x", null, {"group": "weekly", "scope": "model"}, {"group": "weekly", "percent": "7", "scope": {"model": {"display_name": "M"}}}]"#,
         ] {
             let body = format!(r#"{{"five_hour": {{"utilization": 50}}, {limits}}}"#);
             let usage = parse_usage(body.as_bytes()).unwrap();

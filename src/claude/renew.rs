@@ -65,8 +65,8 @@ impl RenewGate {
         if renewed {
             RenewGate { last_attempt: Some(now), failures: 0, stamp: stamp_after }
         } else {
-            // 失敗のときは試みる前のファイルを基準にし続ける（Claude Code が中身を変えずに書き直しても数え直さない）。
-            RenewGate { last_attempt: Some(now), failures: gate.failures + 1, stamp: gate.stamp }
+            // 失敗のときも試みた後のファイルを基準にする（Claude Code が中身を変えずに書き直しても、次の試みで数え直さない）。
+            RenewGate { last_attempt: Some(now), failures: gate.failures + 1, stamp: stamp_after }
         }
     }
 }
@@ -243,9 +243,15 @@ mod tests {
 
     #[test]
     fn failure_with_rewritten_file_still_counts() {
-        let gate = RenewGate::default().record(0, stamp(1), false, stamp(9));
-        let gate = gate.record(ATTEMPT_INTERVAL_SECS, stamp(1), false, stamp(9));
-        assert_eq!(gate.failures, 2);
+        // 試みるたびにファイルが書き直される。次の試みの前のファイルは、前の試みの後のファイル。
+        let mut gate = RenewGate::default();
+        for i in 0..MAX_FAILURES as u64 {
+            assert!(gate.may_attempt(i as i64 * ATTEMPT_INTERVAL_SECS, stamp(i + 1)));
+            gate = gate.record(i as i64 * ATTEMPT_INTERVAL_SECS, stamp(i + 1), false, stamp(i + 2));
+        }
+        let last = stamp(MAX_FAILURES as u64 + 1);
+        assert!(gate.gave_up(last));
+        assert!(!gate.may_attempt(100 * ATTEMPT_INTERVAL_SECS, last));
     }
 
     #[test]

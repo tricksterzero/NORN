@@ -66,7 +66,7 @@ impl ClaudeSource {
         };
         let stamp_after = credentials::stamp(&self.credentials_path);
         self.gate = self.gate.record(now, stamp_before, renewed.is_some(), stamp_after);
-        let gave_up = self.gate.gave_up(stamp_before);
+        let gave_up = self.gate.gave_up(stamp_after);
         crate::log::line(&renew::message(&answered, renewed.is_some(), gave_up));
         renewed
     }
@@ -216,6 +216,33 @@ mod tests {
         assert_eq!(src.fetch(NOW + 2 * renew::ATTEMPT_INTERVAL_SECS), Outcome::NeedsLogin);
         assert_eq!(*calls.lock().unwrap(), 3);
         // 上限に達したら、それ以上試みない。
+        assert_eq!(src.fetch(NOW + 10 * renew::ATTEMPT_INTERVAL_SECS), Outcome::NeedsLogin);
+        assert_eq!(*calls.lock().unwrap(), 3);
+    }
+
+    #[test]
+    fn rewritten_file_without_new_token_still_gives_up() {
+        let dir = TempDir::new("claude-rewritten");
+        let path = dir.path().join(".credentials.json");
+        write_credentials(&path, "tok-old", NOW - 1);
+        let calls = Arc::new(Mutex::new(0));
+        // 更新に失敗するたびに、同じトークンのままファイルが書き直される（大きさも変わる）。
+        let write_path = path.clone();
+        let rewrites = Mutex::new(0usize);
+        let rewrite = move || {
+            let mut count = rewrites.lock().unwrap();
+            *count += 1;
+            let json = format!(
+                r#"{{"claudeAiOauth":{{"accessToken":"tok-old","expiresAt":{}}},"pad":"{}"}}"#,
+                (NOW - 1) * 1000,
+                "x".repeat(*count)
+            );
+            std::fs::write(&write_path, json).unwrap();
+        };
+        let mut src = source(&dir, "http://127.0.0.1:1/", fake_renewer(calls.clone(), rewrite, Ok(true)));
+        assert_eq!(src.fetch(NOW), Outcome::Expired);
+        assert_eq!(src.fetch(NOW + renew::ATTEMPT_INTERVAL_SECS), Outcome::Expired);
+        assert_eq!(src.fetch(NOW + 2 * renew::ATTEMPT_INTERVAL_SECS), Outcome::NeedsLogin);
         assert_eq!(src.fetch(NOW + 10 * renew::ATTEMPT_INTERVAL_SECS), Outcome::NeedsLogin);
         assert_eq!(*calls.lock().unwrap(), 3);
     }
