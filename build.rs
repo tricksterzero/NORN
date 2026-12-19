@@ -8,6 +8,26 @@ fn main() {
     println!("cargo:rerun-if-changed=res/app.manifest");
     embed_resource::compile("res/app.rc", embed_resource::NONE).manifest_required().unwrap();
     generate_resource_ids();
+    limit_import_search_to_system32();
+    mark_cet_compatible();
+}
+
+/// exe に CET シャドウスタック互換のフラグを付ける（`/CETCOMPAT`）。対応した CPU と Windows（10 2004 以降）では、関数の
+/// 戻り先を CPU が別に記録して確かめ、書き換えられていればプロセスを終える。
+fn mark_cet_compatible() {
+    if std::env::var("CARGO_CFG_TARGET_ENV").as_deref() == Ok("msvc") {
+        println!("cargo:rustc-link-arg-bins=/CETCOMPAT");
+    }
+}
+
+/// exe が静的に import する DLL（KnownDLLs に無い winhttp.dll など）を、system32 だけから探させる
+/// （`/DEPENDENTLOADFLAG:0x800` = `LOAD_LIBRARY_SEARCH_SYSTEM32`。Windows 10 1607 以降で効く）。既定では exe と同じ
+/// フォルダが先に探されるので、そこに同じ名前の DLL が置かれていると、それが読まれる（例えば、ダウンロードのフォルダに
+/// 置かれていた DLL の隣へ zip を展開して起動した場合）。
+fn limit_import_search_to_system32() {
+    if std::env::var("CARGO_CFG_TARGET_ENV").as_deref() == Ok("msvc") {
+        println!("cargo:rustc-link-arg-bins=/DEPENDENTLOADFLAG:0x800");
+    }
 }
 
 /// `res/resource.h` の `#define 名前 数` から、Rust の定数（`OUT_DIR/resource_ids.rs`）を作る（ID の元は
