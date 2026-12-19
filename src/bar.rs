@@ -98,7 +98,8 @@ impl BarWindow {
         if !self.is_alive() {
             return Err("the bar window was destroyed".to_string());
         }
-        present(self.hwnd, pixmap)?;
+        // 文字やバーの間も含めて、範囲の全体で右クリックを受ける。
+        present(self.hwnd, &pixmap.hit_testable())?;
         unsafe {
             SetWindowPos(self.hwnd, Some(HWND_TOP), rect.x, rect.y, rect.w, rect.h, SWP_NOACTIVATE | SWP_SHOWWINDOW)
         }

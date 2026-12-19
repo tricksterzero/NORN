@@ -157,6 +157,19 @@ impl Pixmap {
         }
     }
 
+    /// 完全に透明なピクセルを、アルファ 1 の黒にした並び（ほかのピクセルはそのまま）。
+    /// レイヤードウィンドウはアルファ 0 のピクセルでマウスを下へ通すので、範囲の全体でクリックを受けるために使う。
+    /// アルファ 1 の黒は、下の色を 1/255 だけ暗くする。
+    pub fn hit_testable(&self) -> Pixmap {
+        let mut data = self.data.clone();
+        for pixel in data.as_chunks_mut::<4>().0 {
+            if pixel[3] == 0 {
+                *pixel = [0, 0, 0, 1];
+            }
+        }
+        Pixmap { width: self.width, height: self.height, data }
+    }
+
     /// 縦横を `factor` 倍に広げた並び（隣のピクセルの値をそのまま使う）。
     #[cfg(test)]
     pub fn enlarged(&self, factor: i32) -> Pixmap {
@@ -233,6 +246,18 @@ mod tests {
         assert!(corner > 0 && corner < 255, "{corner}");
         // 幅 0 の矩形は何もしない。
         pixmap.fill_round_rect(Rect { x: 0, y: 0, w: 0, h: 4 }, 2.0, Rgba::rgb(0, 0, 0));
+    }
+
+    #[test]
+    fn hit_testable_fills_only_transparent_pixels() {
+        let mut pixmap = Pixmap::new(3, 1);
+        pixmap.fill_rect(Rect { x: 1, y: 0, w: 1, h: 1 }, Rgba::rgb(1, 2, 3));
+        pixmap.fill_rect(Rect { x: 2, y: 0, w: 1, h: 1 }, Rgba { r: 255, g: 255, b: 255, a: 1 });
+        let hit = pixmap.hit_testable();
+        assert_eq!(hit.pixel(0, 0), Some([0, 0, 0, 1]));
+        assert_eq!(hit.pixel(1, 0), Some([3, 2, 1, 255]));
+        assert_eq!(hit.pixel(2, 0), pixmap.pixel(2, 0));
+        assert!(premultiplied(&hit));
     }
 
     #[test]
