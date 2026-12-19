@@ -22,6 +22,12 @@ cargo test              # 自動テスト
 $env:NORN_PREVIEW_DIR = "<出力先のフォルダ>"; cargo test write_preview_images -- --ignored
 ```
 
+配布用の zip は `scripts\release.ps1` で作ります。テストと release のビルドを通した後、`target\dist\` に zip（`NORN-<バージョン>-x64.zip`）と、リリースのページの文面（[CHANGELOG.md](CHANGELOG.md) のそのバージョンの節と SHA-256）を作ります。テストも実行するので、終わるまでキーボードとマウスを操作しないでください。GitHub へのリリースは行わず、実行するコマンドを表示するだけです。`-Draft` を付けると、未コミットの変更・リモートのリポジトリが無いこと・公開日が「未定」であることなどを、止めずに警告だけにして作ります（試すとき用）。
+
+```powershell
+powershell -ExecutionPolicy Bypass -File scripts\release.ps1
+```
+
 ### 模擬の取得での起動
 
 表示と操作を確かめるときは、実際の問い合わせを送らない模擬の取得で起動します。
