@@ -26,6 +26,7 @@ mod lang;
 mod layout;
 mod log;
 mod menu;
+mod menu_draw;
 mod mock;
 mod muse;
 mod placement;

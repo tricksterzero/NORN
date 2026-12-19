@@ -29,8 +29,8 @@ use windows::Win32::System::RemoteDesktop::{
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GWLP_USERDATA, GetMessageW, GetWindowLongPtrW,
     MSG, PostMessageW, PostQuitMessage, RegisterClassExW, RegisterWindowMessageW, SetTimer, SetWindowLongPtrW,
-    TranslateMessage, WM_APP, WM_CLOSE, WM_DESTROY, WM_NCDESTROY, WM_TIMER, WM_WTSSESSION_CHANGE, WNDCLASSEXW,
-    WS_EX_TOOLWINDOW, WS_POPUP, WTS_SESSION_LOCK, WTS_SESSION_UNLOCK,
+    TranslateMessage, WM_APP, WM_CLOSE, WM_DESTROY, WM_DRAWITEM, WM_MEASUREITEM, WM_NCDESTROY, WM_TIMER,
+    WM_WTSSESSION_CHANGE, WNDCLASSEXW, WS_EX_TOOLWINDOW, WS_POPUP, WTS_SESSION_LOCK, WTS_SESSION_UNLOCK,
 };
 use windows::core::{PCWSTR, w};
 
@@ -600,6 +600,9 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
             }
             LRESULT(0)
         }
+        // 右クリックのメニューの項目を測る・描く（メニューの間に再入して届く。コンテキストは使わない）。
+        WM_MEASUREITEM if unsafe { crate::menu_draw::on_measure_item(hwnd, lparam) } => LRESULT(1),
+        WM_DRAWITEM if unsafe { crate::menu_draw::on_draw_item(lparam) } => LRESULT(1),
         // 既定の処理は `DestroyWindow` を呼ぶので、メニューの間に壊さないよう自分で扱う。
         WM_CLOSE => {
             close(hwnd);

@@ -10,13 +10,13 @@ use std::cell::Cell;
 use windows::Win32::Foundation::{HWND, LPARAM, POINT, WPARAM};
 use windows::Win32::System::Threading::GetCurrentThreadId;
 use windows::Win32::UI::WindowsAndMessaging::{
-    AppendMenuW, CreatePopupMenu, DestroyMenu, EndMenu, EnumThreadWindows, GW_OWNER, GetClassNameW, GetWindow,
-    MB_ICONINFORMATION, MB_OK, MF_SEPARATOR, MF_STRING, MessageBoxW, PostMessageW, SetForegroundWindow, TPM_NONOTIFY,
-    TPM_RETURNCMD, TPM_RIGHTBUTTON, TrackPopupMenu, WM_CLOSE, WM_NULL,
+    EndMenu, EnumThreadWindows, GW_OWNER, GetClassNameW, GetWindow, MB_ICONINFORMATION, MB_OK, MessageBoxW,
+    PostMessageW, SetForegroundWindow, TPM_NONOTIFY, TPM_RETURNCMD, TPM_RIGHTBUTTON, TrackPopupMenu, WM_CLOSE, WM_NULL,
 };
 use windows::core::{BOOL, PCWSTR};
 
 use crate::lang::{Language, Text, fill, text};
+use crate::menu_draw::OwnerDrawnMenu;
 
 /// メニューで選ばれた操作。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -117,12 +117,6 @@ pub fn message(owner: HWND, state: &ModalState, title: &str, body: &str) {
     state.message_owner.set(0);
 }
 
-/// 項目を足す。
-fn append(menu: windows::Win32::UI::WindowsAndMessaging::HMENU, id: u32, label: &str) {
-    let wide: Vec<u16> = label.encode_utf16().chain(std::iter::once(0)).collect();
-    let _ = unsafe { AppendMenuW(menu, MF_STRING, id as usize, PCWSTR(wide.as_ptr())) };
-}
-
 /// `owner`（表示していないトップレベルのウィンドウ）のメニューを、画面の `point` に出して選ばせる。
 /// `update` は新しいバージョンのタグ（あれば「設定...」の下に案内の項目を出す）。
 /// 選ばれた操作を返す。開いている間は新しく開かず `None`。終了の要求で閉じたときも `None`。
@@ -138,22 +132,31 @@ pub fn track(
     }
     state.open.set(true);
     let _guard = OpenGuard(&state.open);
-    let menu = unsafe { CreatePopupMenu() }.ok()?;
-    append(menu, ID_REFRESH, text(language, Text::Refresh));
-    append(menu, ID_SETTINGS, text(language, Text::Settings));
+    // 項目は自前で描く（オーナーのウィンドウが `WM_MEASUREITEM`・`WM_DRAWITEM` を `menu_draw` に渡す）。
+    let mut menu = OwnerDrawnMenu::new(point).ok()?;
+    menu.append(ID_REFRESH, text(language, Text::Refresh));
+    menu.append(ID_SETTINGS, text(language, Text::Settings));
     // 端に置かない（上下の端の項目は、キーの1回で選ばれる）。
     if let Some(tag) = update {
-        append(menu, ID_UPDATE, &fill(text(language, Text::UpdateAvailable), tag));
+        menu.append(ID_UPDATE, &fill(text(language, Text::UpdateAvailable), tag));
     }
-    let _ = unsafe { AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null()) };
-    append(menu, ID_EXIT, text(language, Text::Exit));
+    menu.append_separator();
+    menu.append(ID_EXIT, text(language, Text::Exit));
     // メニューの外をクリックしたときに閉じるように、オーナーを前に出す（クリックした直後なので許される）。
     let _ = unsafe { SetForegroundWindow(owner) };
     let id = unsafe {
-        TrackPopupMenu(menu, TPM_RETURNCMD | TPM_RIGHTBUTTON | TPM_NONOTIFY, point.x, point.y, Some(0), owner, None)
+        TrackPopupMenu(
+            menu.handle(),
+            TPM_RETURNCMD | TPM_RIGHTBUTTON | TPM_NONOTIFY,
+            point.x,
+            point.y,
+            Some(0),
+            owner,
+            None,
+        )
     };
     let _ = unsafe { PostMessageW(Some(owner), WM_NULL, WPARAM(0), LPARAM(0)) };
-    let _ = unsafe { DestroyMenu(menu) };
+    drop(menu);
     if state.exit_pending.get() {
         return None;
     }
@@ -192,23 +195,44 @@ mod tests {
     thread_local! {
         /// タイマーから使う、テストのメニューの状態と、タイマーの中で起きたこと。
         static TEST: RefCell<Option<(&'static ModalState, HWND, Vec<String>)>> = const { RefCell::new(None) };
+        /// メニューを開く前の、項目を測った回数と描いた回数。
+        static COUNTS_BEFORE: Cell<(usize, usize)> = const { Cell::new((0, 0)) };
+        /// 項目が描かれるのを待つ、残りの回数。
+        static DRAW_WAITS: Cell<u32> = const { Cell::new(0) };
     }
 
+    /// 常駐のウィンドウと同じく、項目を測る・描く通知を `menu_draw` に渡す。
     unsafe extern "system" fn test_wndproc(
         hwnd: HWND,
         msg: u32,
         wparam: WPARAM,
         lparam: LPARAM,
     ) -> windows::Win32::Foundation::LRESULT {
-        unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
+        use windows::Win32::Foundation::LRESULT;
+        use windows::Win32::UI::WindowsAndMessaging::{WM_DRAWITEM, WM_MEASUREITEM};
+        match msg {
+            WM_MEASUREITEM if unsafe { crate::menu_draw::on_measure_item(hwnd, lparam) } => LRESULT(1),
+            WM_DRAWITEM if unsafe { crate::menu_draw::on_draw_item(lparam) } => LRESULT(1),
+            _ => unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) },
+        }
     }
 
-    /// メニューを開いている間に（タイマーで）、入れ子のメニューを試し、終了を要求する。
+    /// メニューを開いている間に（タイマーで）、項目が描かれたかを見て、入れ子のメニューを試し、終了を要求する。
     unsafe extern "system" fn on_timer(hwnd: HWND, _: u32, id: usize, _: u32) {
         let _ = unsafe { KillTimer(Some(hwnd), id) };
+        let before = COUNTS_BEFORE.get();
+        let (measured, drawn) = crate::menu_draw::test_support::counts();
+        // 描くのはメニューを表示した後なので、まだなら少し待つ（2秒まで）。
+        if drawn == before.1 && DRAW_WAITS.get() > 0 {
+            DRAW_WAITS.set(DRAW_WAITS.get() - 1);
+            unsafe { SetTimer(Some(hwnd), id, 100, Some(on_timer)) };
+            return;
+        }
         TEST.with(|test| {
             let mut test = test.borrow_mut();
             let Some((state, owner, events)) = test.as_mut() else { return };
+            events.push(format!("measured={}", measured > before.0));
+            events.push(format!("drawn={}", drawn > before.1));
             events.push(format!("open={}", state.is_open()));
             let nested = track(*owner, state, Language::En, POINT { x: 10, y: 10 }, None);
             events.push(format!("nested={nested:?}"));
@@ -251,13 +275,15 @@ mod tests {
         let state: &'static ModalState = Box::leak(Box::default());
         let owner = owner_window();
         TEST.with(|test| *test.borrow_mut() = Some((state, owner, Vec::new())));
+        COUNTS_BEFORE.set(crate::menu_draw::test_support::counts());
+        DRAW_WAITS.set(20);
         // メニューの間も処理されるよう、オーナーのウィンドウのタイマーにする。
         unsafe { SetTimer(Some(owner), 1, 300, Some(on_timer)) };
         let picked = track(owner, state, Language::Ja, POINT { x: 10, y: 10 }, Some("v9.9.9"));
         let events = TEST.with(|test| test.borrow_mut().take().map(|(_, _, events)| events)).unwrap();
         let _ = unsafe { DestroyWindow(owner) };
         assert_eq!(picked, None);
-        assert_eq!(events, vec!["open=true", "nested=None", "deferred=true"]);
+        assert_eq!(events, vec!["measured=true", "drawn=true", "open=true", "nested=None", "deferred=true"]);
         assert!(!state.is_open());
         assert!(state.exit_pending());
         // 終了の要求の後は、メニューを開かない。
