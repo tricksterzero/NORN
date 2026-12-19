@@ -1,14 +1,19 @@
 //! NORN — Claude・Codex・Muse Code の使用量を Windows のタスクバーに表示する常駐アプリ。
 //!
-//! 今は取得の部分だけで、指定したサービスの使用量を取得のスレッドで1回ずつ取得して表示する。
+//! `--run` で常駐する（今は隠したウィンドウで取得の状態をコンソールへ書くだけ）。
+//! サービスを指定すると、そのサービスの使用量を1回ずつ取得して表示する。
 
+mod args;
 mod claude;
 mod codex;
+mod host;
 mod http;
 mod idle;
+mod mock;
 mod muse;
 mod poller;
 mod process;
+mod report;
 mod rpc;
 mod state;
 #[cfg(test)]
@@ -19,62 +24,38 @@ mod usage;
 use std::sync::mpsc;
 use std::time::Duration;
 
-use poller::{Environment, Poller, ServiceId, Source};
-use state::{ServiceState, Status};
-use usage::Window;
+use args::{Mode, RunOptions};
+use poller::{Environment, Poller, ServiceId, Source, Sources};
 
 /// 取得を待つ上限（Claude Code の更新・Codex と Muse Code の起動を含む）。
 const WAIT_LIMIT: Duration = Duration::from_secs(180);
 
-fn describe_window(name: &str, window: &Window, now: i64) -> String {
-    let reset = match window.resets_at {
-        Some(at) => format!("resets in {} min", (at - now).max(0) / 60),
-        None => "no reset time".to_string(),
-    };
-    format!("  {name}: {:.1}% ({reset})", window.percent)
+/// 常駐で取得する順。
+const ALL_SERVICES: [ServiceId; 3] = [ServiceId::Claude, ServiceId::Codex, ServiceId::Muse];
+
+/// 実際に問い合わせる取得元。
+fn system_source(service: ServiceId) -> Result<Box<dyn Source>, String> {
+    Ok(match service {
+        ServiceId::Claude => Box::new(claude::ClaudeSource::system().ok_or("USERPROFILE is not set")?),
+        ServiceId::Codex => Box::new(codex::CodexSource::system()),
+        ServiceId::Muse => Box::new(muse::MuseSource::system()),
+    })
 }
 
-fn describe(state: &ServiceState, now: i64) -> String {
-    let mut lines = vec![match &state.status {
-        Status::Failed(failure) => format!("  status: {:?}: {}", failure.kind, failure.detail),
-        other => format!("  status: {other:?}"),
-    }];
-    if let Some(reading) = &state.last {
-        let usage = &reading.usage;
-        if let Some(window) = &usage.five_hour {
-            lines.push(describe_window("5-hour", window, now));
-        }
-        if let Some(window) = &usage.weekly {
-            lines.push(describe_window("weekly", window, now));
-        }
-        for model in &usage.models {
-            lines.push(describe_window(&format!("weekly ({})", model.model), &model.window, now));
-        }
-    }
-    lines.join("\n")
+fn sources(services: &[ServiceId], mock: bool) -> Result<Sources, String> {
+    services
+        .iter()
+        .map(|&service| {
+            let source: Box<dyn Source> =
+                if mock { Box::new(mock::MockSource::new(service)) } else { system_source(service)? };
+            Ok((service, source))
+        })
+        .collect()
 }
 
-fn main() {
-    let args: Vec<String> = std::env::args().skip(1).collect();
-    let mut sources: Vec<(ServiceId, Box<dyn Source>)> = Vec::new();
-    if args.iter().any(|a| a == "--claude") {
-        let Some(source) = claude::ClaudeSource::system() else {
-            eprintln!("USERPROFILE is not set");
-            std::process::exit(1);
-        };
-        sources.push((ServiceId::Claude, Box::new(source)));
-    }
-    if args.iter().any(|a| a == "--codex") {
-        sources.push((ServiceId::Codex, Box::new(codex::CodexSource::system())));
-    }
-    if args.iter().any(|a| a == "--muse") {
-        sources.push((ServiceId::Muse, Box::new(muse::MuseSource::system())));
-    }
-    if sources.is_empty() {
-        eprintln!("usage: NORN [--claude] [--codex] [--muse]   (fetches each selected service once)");
-        std::process::exit(2);
-    }
-
+/// 選んだサービスを1回ずつ取得して表示する。
+fn fetch_once(services: &[ServiceId]) -> Result<(), String> {
+    let sources = sources(services, false)?;
     let expected = sources.len();
     let (changes, changed) = mpsc::channel();
     let poller = Poller::start(
@@ -94,9 +75,30 @@ fn main() {
             break;
         }
     }
-    let now = time::now_unix();
     println!("idle: {} s", idle::idle_secs());
-    for (id, state) in poller.snapshot() {
-        println!("{id:?}:\n{}", describe(&state, now));
+    println!("{}", report::describe_all(&poller.snapshot(), time::now_unix()));
+    Ok(())
+}
+
+fn run(options: &RunOptions) -> Result<(), String> {
+    host::run(sources(&ALL_SERVICES, options.mock)?, options.exit_after_secs)
+}
+
+fn main() {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let mode = match args::parse(&args) {
+        Ok(mode) => mode,
+        Err(message) => {
+            eprintln!("{message}\n{}", args::USAGE);
+            std::process::exit(2);
+        }
+    };
+    let result = match &mode {
+        Mode::Once(services) => fetch_once(services),
+        Mode::Run(options) => run(options),
+    };
+    if let Err(message) = result {
+        eprintln!("{message}");
+        std::process::exit(1);
     }
 }

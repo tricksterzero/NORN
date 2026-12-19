@@ -15,6 +15,9 @@ pub trait Source: Send {
     fn fetch(&mut self, now: i64) -> Outcome;
 }
 
+/// 取得のスレッドに渡す、サービスと取得元の並び（この順に判定・取得する）。
+pub type Sources = Vec<(ServiceId, Box<dyn Source>)>;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ServiceId {
     Claude,

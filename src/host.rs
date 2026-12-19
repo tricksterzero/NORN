@@ -1,0 +1,159 @@
+//! 常駐の土台: 隠したトップレベルのウィンドウとメッセージループ。
+//!
+//! 隠したウィンドウはメッセージ専用のウィンドウにしない（エクスプローラーの再起動で送られる
+//! `TaskbarCreated` はトップレベルのウィンドウにだけ届き、メッセージ専用のウィンドウには届かない）。
+//! 取得のスレッドは状態が変わると `WM_NORN_STATE` を投げるだけで、UI のスレッドは取得を待たない。
+
+use std::cell::RefCell;
+
+use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
+use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows::Win32::UI::WindowsAndMessaging::{
+    CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GWLP_USERDATA, GetMessageW, GetWindowLongPtrW,
+    MSG, PostMessageW, PostQuitMessage, RegisterClassExW, SetTimer, SetWindowLongPtrW, TranslateMessage, WM_APP,
+    WM_DESTROY, WM_NCDESTROY, WM_TIMER, WNDCLASSEXW, WS_EX_TOOLWINDOW, WS_POPUP,
+};
+use windows::core::{PCWSTR, w};
+
+use crate::poller::{self, Environment, Poller, Sources};
+use crate::{idle, report, time};
+
+/// 取得の状態が変わった（取得のスレッドから投げる）。
+pub const WM_NORN_STATE: u32 = WM_APP + 1;
+/// `--exit-after` のタイマー。
+const TIMER_EXIT: usize = 1;
+const CLASS_NAME: PCWSTR = w!("NORN.Host");
+
+/// 隠したウィンドウのコンテキスト。`GWLP_USERDATA` に置き、共有参照で取り出す。
+struct HostContext {
+    poller: Poller,
+    /// 最後にコンソールへ書いた状態（同じ内容を繰り返し書かない）。
+    last_report: RefCell<String>,
+}
+
+impl HostContext {
+    /// 状態が前に書いたものと違えば、コンソールへ書く。
+    fn report(&self) {
+        let text = report::describe_all(&self.poller.snapshot(), time::now_unix());
+        let mut last = self.last_report.borrow_mut();
+        if *last != text {
+            println!("{text}");
+            *last = text;
+        }
+    }
+}
+
+/// `exit_after_secs` 秒後のタイマーのミリ秒（`SetTimer` は上限を超える値を上限に丸める）。
+fn exit_timer_ms(exit_after_secs: u32) -> u32 {
+    exit_after_secs.saturating_mul(1000)
+}
+
+/// 隠したウィンドウを作って取得を始め、ウィンドウが壊れるまでメッセージを回す。
+pub fn run(sources: Sources, exit_after_secs: Option<u32>) -> Result<(), String> {
+    let instance = unsafe { GetModuleHandleW(PCWSTR::null()) }.map_err(|e| format!("GetModuleHandleW: {e}"))?;
+    let class = WNDCLASSEXW {
+        cbSize: size_of::<WNDCLASSEXW>() as u32,
+        lpfnWndProc: Some(wndproc),
+        hInstance: instance.into(),
+        lpszClassName: CLASS_NAME,
+        ..Default::default()
+    };
+    if unsafe { RegisterClassExW(&class) } == 0 {
+        return Err(format!("RegisterClassExW: {}", windows::core::Error::from_thread()));
+    }
+    // ツールウィンドウにして、表示しない（タスクバーのボタンも出さない）。
+    let hwnd = unsafe {
+        CreateWindowExW(
+            WS_EX_TOOLWINDOW,
+            CLASS_NAME,
+            w!("NORN"),
+            WS_POPUP,
+            0,
+            0,
+            0,
+            0,
+            None,
+            None,
+            Some(instance.into()),
+            None,
+        )
+    }
+    .map_err(|e| format!("CreateWindowExW: {e}"))?;
+
+    // HWND は Send でないので、値にして取得のスレッドへ渡す。
+    let target = hwnd.0 as isize;
+    let poller = Poller::start(
+        sources,
+        Environment {
+            clock: Box::new(time::now_unix),
+            activity: Box::new(idle::current_activity),
+            on_change: Box::new(move || {
+                // ウィンドウが壊れた後は失敗するだけなので、結果は見ない。
+                let _ = unsafe { PostMessageW(Some(HWND(target as _)), WM_NORN_STATE, WPARAM(0), LPARAM(0)) };
+            }),
+            tick: poller::TICK,
+        },
+    );
+    let context = Box::into_raw(Box::new(HostContext { poller, last_report: RefCell::new(String::new()) }));
+    unsafe { SetWindowLongPtrW(hwnd, GWLP_USERDATA, context as isize) };
+    if let Some(secs) = exit_after_secs {
+        unsafe { SetTimer(Some(hwnd), TIMER_EXIT, exit_timer_ms(secs), None) };
+    }
+
+    let mut msg = MSG::default();
+    loop {
+        match unsafe { GetMessageW(&mut msg, None, 0, 0) }.0 {
+            0 => return Ok(()),
+            -1 => return Err(format!("GetMessageW: {}", windows::core::Error::from_thread())),
+            _ => unsafe {
+                let _ = TranslateMessage(&msg);
+                DispatchMessageW(&msg);
+            },
+        }
+    }
+}
+
+/// `GWLP_USERDATA` のコンテキスト。置く前と、`WM_NCDESTROY` で外した後は `None`。
+fn context<'a>(hwnd: HWND) -> Option<&'a HostContext> {
+    let ptr = unsafe { GetWindowLongPtrW(hwnd, GWLP_USERDATA) } as *const HostContext;
+    unsafe { ptr.as_ref() }
+}
+
+unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
+    match msg {
+        WM_NORN_STATE => {
+            if let Some(context) = context(hwnd) {
+                context.report();
+            }
+            LRESULT(0)
+        }
+        WM_TIMER if wparam.0 == TIMER_EXIT => {
+            let _ = unsafe { DestroyWindow(hwnd) };
+            LRESULT(0)
+        }
+        WM_DESTROY => {
+            unsafe { PostQuitMessage(0) };
+            LRESULT(0)
+        }
+        WM_NCDESTROY => {
+            // コンテキストを外してから壊す（取得のスレッドに止める依頼を送る。取得の終わりは待たない）。
+            let ptr = unsafe { SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0) } as *mut HostContext;
+            if !ptr.is_null() {
+                drop(unsafe { Box::from_raw(ptr) });
+            }
+            unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
+        }
+        _ => unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) },
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn exit_timer_saturates() {
+        assert_eq!(exit_timer_ms(1), 1000);
+        assert_eq!(exit_timer_ms(u32::MAX), u32::MAX);
+    }
+}
