@@ -112,8 +112,8 @@ impl ServiceState {
         ServiceState { last, status, last_attempt: Some(now) }
     }
 
-    /// `now` に取得すべきか。
-    pub fn is_due(&self, now: i64, activity: Activity) -> bool {
+    /// `now` に取得すべきか。`interval_secs` は取得の間隔（秒。ふだんは `Activity::interval_secs` で決める）。
+    pub fn is_due(&self, now: i64, interval_secs: i64) -> bool {
         if let Status::RateLimited { until: Some(until) } = self.status
             && now < until
         {
@@ -122,7 +122,7 @@ impl ServiceState {
         let Some(last_attempt) = self.last_attempt else {
             return true;
         };
-        now.saturating_sub(last_attempt) >= activity.interval_secs()
+        now.saturating_sub(last_attempt) >= interval_secs
     }
 }
 
@@ -180,6 +180,16 @@ mod tests {
     }
 
     #[test]
+    fn fixed_interval_ignores_activity_but_not_rate_limit() {
+        let state = ServiceState::default().apply(1000, Outcome::Fetched(usage(10.0)));
+        assert!(!state.is_due(1009, 10));
+        assert!(state.is_due(1010, 10));
+        let limited = ServiceState::default().apply(1000, Outcome::RateLimited { retry_after: Some(60) });
+        assert!(!limited.is_due(1059, 10));
+        assert!(limited.is_due(1060, 10));
+    }
+
+    #[test]
     fn retry_after_is_capped_at_one_hour() {
         let state = ServiceState::default().apply(1000, Outcome::RateLimited { retry_after: Some(7200) });
         assert_eq!(state.status, Status::RateLimited { until: Some(1000 + 3600) });
@@ -191,15 +201,15 @@ mod tests {
 
     #[test]
     fn first_fetch_is_due_immediately() {
-        assert!(ServiceState::default().is_due(0, ACTIVE));
-        assert!(ServiceState::default().is_due(0, Activity { idle_secs: 99_999, locked: true }));
+        assert!(ServiceState::default().is_due(0, ACTIVE.interval_secs()));
+        assert!(ServiceState::default().is_due(0, Activity { idle_secs: 99_999, locked: true }.interval_secs()));
     }
 
     #[test]
     fn active_interval_boundary() {
         let state = ServiceState::default().apply(1000, Outcome::Fetched(usage(1.0)));
-        assert!(!state.is_due(1000 + ACTIVE_INTERVAL_SECS - 1, ACTIVE));
-        assert!(state.is_due(1000 + ACTIVE_INTERVAL_SECS, ACTIVE));
+        assert!(!state.is_due(1000 + ACTIVE_INTERVAL_SECS - 1, ACTIVE.interval_secs()));
+        assert!(state.is_due(1000 + ACTIVE_INTERVAL_SECS, ACTIVE.interval_secs()));
     }
 
     #[test]
@@ -208,26 +218,26 @@ mod tests {
         let idle = Activity { idle_secs: IDLE_THRESHOLD_SECS, locked: false };
         let almost_idle = Activity { idle_secs: IDLE_THRESHOLD_SECS - 1, locked: false };
         let locked = Activity { idle_secs: 0, locked: true };
-        assert!(state.is_due(1000 + ACTIVE_INTERVAL_SECS, almost_idle));
-        assert!(!state.is_due(1000 + ACTIVE_INTERVAL_SECS, idle));
-        assert!(!state.is_due(1000 + IDLE_INTERVAL_SECS - 1, locked));
-        assert!(state.is_due(1000 + IDLE_INTERVAL_SECS, idle));
-        assert!(state.is_due(1000 + IDLE_INTERVAL_SECS, locked));
+        assert!(state.is_due(1000 + ACTIVE_INTERVAL_SECS, almost_idle.interval_secs()));
+        assert!(!state.is_due(1000 + ACTIVE_INTERVAL_SECS, idle.interval_secs()));
+        assert!(!state.is_due(1000 + IDLE_INTERVAL_SECS - 1, locked.interval_secs()));
+        assert!(state.is_due(1000 + IDLE_INTERVAL_SECS, idle.interval_secs()));
+        assert!(state.is_due(1000 + IDLE_INTERVAL_SECS, locked.interval_secs()));
         // 戻ったら、通常の間隔を過ぎていればすぐ取得する。
-        assert!(state.is_due(1000 + ACTIVE_INTERVAL_SECS + 1, ACTIVE));
+        assert!(state.is_due(1000 + ACTIVE_INTERVAL_SECS + 1, ACTIVE.interval_secs()));
     }
 
     #[test]
     fn rate_limit_blocks_until_deadline() {
         let state = ServiceState::default().apply(1000, Outcome::RateLimited { retry_after: Some(1800) });
-        assert!(!state.is_due(1000 + 1799, ACTIVE));
-        assert!(state.is_due(1000 + 1800, ACTIVE));
+        assert!(!state.is_due(1000 + 1799, ACTIVE.interval_secs()));
+        assert!(state.is_due(1000 + 1800, ACTIVE.interval_secs()));
     }
 
     #[test]
     fn rate_limit_without_retry_after_uses_normal_interval() {
         let state = ServiceState::default().apply(1000, Outcome::RateLimited { retry_after: None });
-        assert!(!state.is_due(1000 + ACTIVE_INTERVAL_SECS - 1, ACTIVE));
-        assert!(state.is_due(1000 + ACTIVE_INTERVAL_SECS, ACTIVE));
+        assert!(!state.is_due(1000 + ACTIVE_INTERVAL_SECS - 1, ACTIVE.interval_secs()));
+        assert!(state.is_due(1000 + ACTIVE_INTERVAL_SECS, ACTIVE.interval_secs()));
     }
 }

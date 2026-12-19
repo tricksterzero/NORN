@@ -100,7 +100,13 @@ fn exit_timer_ms(exit_after_secs: u32) -> u32 {
 }
 
 /// 隠したウィンドウを作って取得を始め、ウィンドウが壊れるまでメッセージを回す。
-pub fn run(sources: Sources, exit_after_secs: Option<u32>, taskbar: TaskbarChoice) -> Result<(), String> {
+/// `fixed_interval_secs` は決まった取得の間隔（秒。模擬の取得で間隔を縮めるとき）。`None` なら操作の様子から決める。
+pub fn run(
+    sources: Sources,
+    exit_after_secs: Option<u32>,
+    fixed_interval_secs: Option<u32>,
+    taskbar: TaskbarChoice,
+) -> Result<(), String> {
     let instance = unsafe { GetModuleHandleW(PCWSTR::null()) }.map_err(|e| format!("GetModuleHandleW: {e}"))?;
     let class = WNDCLASSEXW {
         cbSize: size_of::<WNDCLASSEXW>() as u32,
@@ -150,7 +156,8 @@ pub fn run(sources: Sources, exit_after_secs: Option<u32>, taskbar: TaskbarChoic
             clock: Box::new(time::now_unix),
             activity: Box::new(idle::current_activity),
             on_change: Box::new(move || post(WM_NORN_STATE)),
-            tick: poller::TICK,
+            tick: poller::tick_for(fixed_interval_secs.map(i64::from)),
+            fixed_interval_secs: fixed_interval_secs.map(i64::from),
         },
     );
     let raw_context = Box::into_raw(Box::new(HostContext {

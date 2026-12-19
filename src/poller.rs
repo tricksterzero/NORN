@@ -35,6 +35,16 @@ pub struct Environment {
     pub on_change: Box<dyn Fn() + Send>,
     /// 取得の時期を判定する間隔。
     pub tick: Duration,
+    /// 決まった取得の間隔（秒）。`None` なら操作の様子から決める（模擬の取得で間隔を縮めるときに使う）。
+    pub fixed_interval_secs: Option<i64>,
+}
+
+/// 取得の時期を判定する間隔。決まった取得の間隔があれば、その半分（1秒以上）と `TICK` の短いほう。
+pub fn tick_for(fixed_interval_secs: Option<i64>) -> Duration {
+    match fixed_interval_secs {
+        Some(secs) => TICK.min(Duration::from_secs((secs / 2).max(1) as u64)),
+        None => TICK,
+    }
 }
 
 pub struct Poller {
@@ -80,7 +90,8 @@ fn run(
         for (index, (_, source)) in sources.iter_mut().enumerate() {
             let now = (env.clock)();
             let current = lock(&shared)[index].1.clone();
-            if !current.is_due(now, (env.activity)()) {
+            let interval = env.fixed_interval_secs.unwrap_or_else(|| (env.activity)().interval_secs());
+            if !current.is_due(now, interval) {
                 continue;
             }
             // 取得の間は共有の状態をロックしない。
@@ -131,7 +142,36 @@ mod tests {
                 let _ = changes.send(());
             }),
             tick: Duration::from_millis(10),
+            fixed_interval_secs: None,
         }
+    }
+
+    #[test]
+    fn tick_follows_fixed_interval() {
+        assert_eq!(tick_for(None), TICK);
+        assert_eq!(tick_for(Some(5)), Duration::from_secs(2));
+        assert_eq!(tick_for(Some(10)), Duration::from_secs(5));
+        assert_eq!(tick_for(Some(3600)), TICK);
+        assert_eq!(tick_for(Some(1)), Duration::from_secs(1));
+    }
+
+    #[test]
+    fn fixed_interval_overrides_activity() {
+        let clock = Arc::new(AtomicI64::new(1000));
+        let calls = Arc::new(Mutex::new(Vec::new()));
+        let (changes, changed) = mpsc::channel();
+        let mut environment = env(clock.clone(), changes);
+        // 画面ロック中でも、決まった間隔で取得する。
+        environment.activity = Box::new(|| Activity { idle_secs: 0, locked: true });
+        environment.fixed_interval_secs = Some(10);
+        let _poller = Poller::start(
+            vec![(ServiceId::Claude, Box::new(Counting { calls: calls.clone(), hold: None }))],
+            environment,
+        );
+        changed.recv_timeout(Duration::from_secs(5)).unwrap();
+        clock.store(1010, Ordering::SeqCst);
+        changed.recv_timeout(Duration::from_secs(5)).unwrap();
+        assert_eq!(*lock(&calls), vec![1000, 1010]);
     }
 
     #[test]

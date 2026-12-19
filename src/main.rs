@@ -81,6 +81,7 @@ fn fetch_once(services: &[ServiceId]) -> Result<(), String> {
                 let _ = changes.send(());
             }),
             tick: poller::TICK,
+            fixed_interval_secs: None,
         },
     );
     for _ in 0..expected {
@@ -95,7 +96,12 @@ fn fetch_once(services: &[ServiceId]) -> Result<(), String> {
 }
 
 fn run(options: &RunOptions) -> Result<(), String> {
-    host::run(sources(&ALL_SERVICES, options.mock)?, options.exit_after_secs, options.taskbar.clone())
+    host::run(
+        sources(&ALL_SERVICES, options.mock)?,
+        options.exit_after_secs,
+        options.mock_interval_secs,
+        options.taskbar.clone(),
+    )
 }
 
 /// タスクバーと、`--taskbar` に渡すモニターの識別子を一覧する。

@@ -30,10 +30,15 @@ pub struct RunOptions {
     pub mock: bool,
     /// この秒数（1以上）がたったら終わる（確かめるための起動向け）。
     pub exit_after_secs: Option<u32>,
+    /// 模擬の取得の間隔（秒。`MOCK_INTERVAL_SECS` の範囲）。操作の様子によらず、この間隔で取得する。`mock` のときだけ。
+    pub mock_interval_secs: Option<u32>,
     pub taskbar: TaskbarChoice,
 }
 
-pub const USAGE: &str = "usage:\n  NORN --run [--mock] [--exit-after <seconds>] [--taskbar main|all|<monitor id>]   (stays resident)\n  NORN --list-taskbars                                                          (lists taskbars and monitor ids)\n  NORN [--claude] [--codex] [--muse]                                            (fetches each selected service once)";
+/// `--mock-interval` に渡せる秒数。
+pub const MOCK_INTERVAL_SECS: std::ops::RangeInclusive<u32> = 5..=3600;
+
+pub const USAGE: &str = "usage:\n  NORN --run [--mock [--mock-interval <seconds>]] [--exit-after <seconds>] [--taskbar main|all|<monitor id>]   (stays resident)\n  NORN --list-taskbars                                                                                         (lists taskbars and monitor ids)\n  NORN [--claude] [--codex] [--muse]                                                                           (fetches each selected service once)";
 
 /// 引数（プログラム名を除く）を解釈する。知らない引数・重複・組み合わせの誤りはエラーにする。
 pub fn parse(args: &[String]) -> Result<Mode, String> {
@@ -41,6 +46,7 @@ pub fn parse(args: &[String]) -> Result<Mode, String> {
     let mut run = false;
     let mut mock = false;
     let mut exit_after_secs = None;
+    let mut mock_interval_secs = None;
     let mut taskbar = None;
     let mut list_taskbars = false;
     let mut iter = args.iter();
@@ -68,6 +74,19 @@ pub fn parse(args: &[String]) -> Result<Mode, String> {
                     _ => return Err(format!("--exit-after needs a whole number of seconds from 1: {value}")),
                 }
             }
+            "--mock-interval" if mock_interval_secs.is_none() => {
+                let value = iter.next().ok_or("--mock-interval needs a number of seconds")?;
+                match value.parse::<u32>() {
+                    Ok(secs) if MOCK_INTERVAL_SECS.contains(&secs) => mock_interval_secs = Some(secs),
+                    _ => {
+                        return Err(format!(
+                            "--mock-interval needs a whole number of seconds from {} to {}: {value}",
+                            MOCK_INTERVAL_SECS.start(),
+                            MOCK_INTERVAL_SECS.end()
+                        ));
+                    }
+                }
+            }
             "--taskbar" if taskbar.is_none() => {
                 let value = iter.next().ok_or("--taskbar needs main, all or a monitor id")?;
                 taskbar = Some(match value.as_str() {
@@ -78,14 +97,20 @@ pub fn parse(args: &[String]) -> Result<Mode, String> {
                 });
             }
             "--list-taskbars" if !list_taskbars => list_taskbars = true,
-            "--run" | "--mock" | "--exit-after" | "--taskbar" | "--list-taskbars" => {
+            "--run" | "--mock" | "--exit-after" | "--mock-interval" | "--taskbar" | "--list-taskbars" => {
                 return Err(format!("{arg} is given twice"));
             }
             _ => return Err(format!("unknown argument: {arg}")),
         }
     }
     if list_taskbars {
-        if run || mock || exit_after_secs.is_some() || taskbar.is_some() || !services.is_empty() {
+        if run
+            || mock
+            || exit_after_secs.is_some()
+            || mock_interval_secs.is_some()
+            || taskbar.is_some()
+            || !services.is_empty()
+        {
             return Err("--list-taskbars takes no other arguments".to_string());
         }
         return Ok(Mode::ListTaskbars);
@@ -94,11 +119,14 @@ pub fn parse(args: &[String]) -> Result<Mode, String> {
         if !services.is_empty() {
             return Err("--run watches every service; do not name services with it".to_string());
         }
+        if mock_interval_secs.is_some() && !mock {
+            return Err("--mock-interval is only for --mock".to_string());
+        }
         let taskbar = taskbar.unwrap_or(TaskbarChoice::Main);
-        return Ok(Mode::Run(RunOptions { mock, exit_after_secs, taskbar }));
+        return Ok(Mode::Run(RunOptions { mock, exit_after_secs, mock_interval_secs, taskbar }));
     }
-    if mock || exit_after_secs.is_some() || taskbar.is_some() {
-        return Err("--mock, --exit-after and --taskbar are only for --run".to_string());
+    if mock || exit_after_secs.is_some() || mock_interval_secs.is_some() || taskbar.is_some() {
+        return Err("--mock, --mock-interval, --exit-after and --taskbar are only for --run".to_string());
     }
     if services.is_empty() {
         return Err("nothing to do".to_string());
@@ -124,16 +152,50 @@ mod tests {
         let main = TaskbarChoice::Main;
         assert_eq!(
             parse_str(&["--run"]),
-            Ok(Mode::Run(RunOptions { mock: false, exit_after_secs: None, taskbar: main.clone() }))
+            Ok(Mode::Run(RunOptions {
+                mock: false,
+                exit_after_secs: None,
+                mock_interval_secs: None,
+                taskbar: main.clone()
+            }))
         );
         assert_eq!(
             parse_str(&["--mock", "--run", "--exit-after", "1"]),
-            Ok(Mode::Run(RunOptions { mock: true, exit_after_secs: Some(1), taskbar: main.clone() }))
+            Ok(Mode::Run(RunOptions {
+                mock: true,
+                exit_after_secs: Some(1),
+                mock_interval_secs: None,
+                taskbar: main.clone()
+            }))
         );
         assert_eq!(
             parse_str(&["--run", "--exit-after", "4294967295"]),
-            Ok(Mode::Run(RunOptions { mock: false, exit_after_secs: Some(u32::MAX), taskbar: main }))
+            Ok(Mode::Run(RunOptions {
+                mock: false,
+                exit_after_secs: Some(u32::MAX),
+                mock_interval_secs: None,
+                taskbar: main
+            }))
         );
+    }
+
+    #[test]
+    fn mock_interval_bounds() {
+        let interval_of = |value: &str| match parse_str(&["--run", "--mock", "--mock-interval", value]) {
+            Ok(Mode::Run(options)) => Ok(options.mock_interval_secs),
+            other => Err(format!("{other:?}")),
+        };
+        assert_eq!(interval_of("5"), Ok(Some(5)));
+        assert_eq!(interval_of("3600"), Ok(Some(3600)));
+        for bad in ["4", "3601", "0", "-5", "x", ""] {
+            assert!(interval_of(bad).is_err(), "{bad:?}");
+        }
+        assert!(parse_str(&["--run", "--mock", "--mock-interval"]).is_err());
+        assert!(parse_str(&["--run", "--mock", "--mock-interval", "10", "--mock-interval", "10"]).is_err());
+        // 実際の取得では受け付けない（問い合わせの回数を増やさないため）。
+        assert!(parse_str(&["--run", "--mock-interval", "10"]).is_err());
+        assert!(parse_str(&["--codex", "--mock-interval", "10"]).is_err());
+        assert!(parse_str(&["--list-taskbars", "--mock-interval", "10"]).is_err());
     }
 
     #[test]
