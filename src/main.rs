@@ -4,22 +4,37 @@
 //! サービスを指定すると、そのサービスの使用量を1回ずつ取得して表示する。
 
 mod args;
+// 描画の部分は、タスクバーへの埋め込みとつなぐまで、テストからだけ使う。
+#[cfg_attr(not(test), allow(dead_code))]
+mod canvas;
 mod claude;
 mod codex;
+#[cfg(test)]
+mod gui_lock;
 mod host;
 mod http;
 mod idle;
+#[cfg_attr(not(test), allow(dead_code))]
+mod layout;
 mod mock;
 mod muse;
 mod poller;
+#[cfg(test)]
+mod preview;
 mod process;
+#[cfg_attr(not(test), allow(dead_code))]
+mod render;
 mod report;
 mod rpc;
 mod state;
 #[cfg(test)]
 mod test_dir;
+#[cfg_attr(not(test), allow(dead_code))]
+mod text;
 mod time;
 mod usage;
+#[cfg_attr(not(test), allow(dead_code))]
+mod view;
 
 use std::sync::mpsc;
 use std::time::Duration;
