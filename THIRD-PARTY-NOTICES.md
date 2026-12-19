@@ -85,7 +85,7 @@ authorization of the copyright holder.
 
 ## 3. アイコン（Phosphor Icons）
 
-`NORN.exe` のアイコン（`res/app.ico`）は、Phosphor Icons の yarn をもとにしています（背景を足し、色を変えています）。
+`NORN.exe` のアイコン（`res/app.ico`）は、Phosphor Icons の yarn（Regular と Bold の2つの太さ）をもとにしています（背景を足し、色を変えています）。
 
 - Copyright (c) 2023 Phosphor Icons
 - ライセンス: MIT（本文は下の「MIT ライセンスの本文」）
