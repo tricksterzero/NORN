@@ -1,5 +1,7 @@
 # NORN
 
+[English](README.en.md)
+
 **NORN Overseeing Renewing Neurons - ノルンが甦り続けるニューロンを見守る**
 
 Claude（Claude Code）・Codex・Muse Code の使用量（5時間枠と週間枠）を、Windows のタスクバーの中にバーで表示する常駐ソフトです。トレイのアイコンより大きく出るので、作業をしながら残りを一目で確かめられます。
