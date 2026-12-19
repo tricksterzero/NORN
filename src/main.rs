@@ -21,6 +21,7 @@ mod gui_lock;
 mod host;
 mod http;
 mod idle;
+mod instance;
 mod lang;
 mod layout;
 mod log;
@@ -110,11 +111,11 @@ fn fetch_once(services: &[ServiceId]) -> Result<(), String> {
     Ok(())
 }
 
-/// 設定ファイルを読み、読んだ場所・読めなかったところ・使う言語をログに書く。
-/// 設定フォルダが決まらなければ、既定値を使う。
+/// 設定フォルダ `dir` の設定ファイルを読み、読んだ場所・読めなかったところ・使う言語をログに書く。
+/// 設定フォルダが決まらなければ（`None`）、既定値を使う。
 /// ログは設定フォルダに書く。
 fn load_config(dir: Option<PathBuf>) -> (config::Config, Option<PathBuf>, lang::Language) {
-    let Some(dir) = dir.or_else(config::default_dir) else {
+    let Some(dir) = dir else {
         log::line("config: APPDATA is not set; using the defaults (no log file)");
         let config = config::Config::default();
         let language = config.language.resolve(lang::ui_language());
@@ -132,8 +133,35 @@ fn load_config(dir: Option<PathBuf>) -> (config::Config, Option<PathBuf>, lang::
     (config, Some(path), language)
 }
 
+/// 同じ設定フォルダの常駐が既に動いていることを、メッセージボックスで知らせる。
+/// ログは動いている方が書いているので、ここでは書かない。
+fn tell_already_running(dir: Option<&std::path::Path>) {
+    use windows::Win32::UI::WindowsAndMessaging::{MB_ICONINFORMATION, MB_OK, MessageBoxW};
+    let config = dir.map(|dir| config::load(&dir.join(config::FILE_NAME)).0).unwrap_or_default();
+    let language = config.language.resolve(lang::ui_language());
+    let wide = |text: &str| text.encode_utf16().chain(Some(0)).collect::<Vec<u16>>();
+    let (body, title) = (wide(lang::text(language, lang::Text::AlreadyRunning)), wide("NORN"));
+    unsafe {
+        MessageBoxW(
+            None,
+            windows::core::PCWSTR(body.as_ptr()),
+            windows::core::PCWSTR(title.as_ptr()),
+            MB_OK | MB_ICONINFORMATION,
+        )
+    };
+}
+
 fn run(options: &RunOptions) -> Result<(), String> {
-    let (config, config_path, language) = load_config(options.config_dir.clone());
+    let config_dir = options.config_dir.clone().or_else(config::default_dir);
+    // 同じ設定フォルダの常駐が動いていれば、知らせて終わる。`_instance` は常駐の間持つ。
+    let _instance = match instance::claim(&instance::mutex_name(config_dir.as_deref()))? {
+        instance::Claim::First(instance) => instance,
+        instance::Claim::AlreadyRunning => {
+            tell_already_running(config_dir.as_deref());
+            return Ok(());
+        }
+    };
+    let (config, config_path, language) = load_config(config_dir);
     // 模擬の起動では GitHub に問い合わせず、ブラウザーも開かない。
     let latest: update::NewSource = if options.mock {
         let tag = options.mock_latest.clone().unwrap_or_else(|| update::CURRENT.to_string());

@@ -144,11 +144,13 @@ pub enum Text {
     WingetGuide,
     /// 設定: 自動起動を変えられなかった（`{}` は理由）。
     AutostartFailed,
+    /// 同じ設定フォルダの NORN が既に動いている（2つ目を起動したとき）。
+    AlreadyRunning,
 }
 
 /// 全てのキー（テストで使う）。
 #[cfg(test)]
-const ALL_TEXTS: [Text; 40] = [
+const ALL_TEXTS: [Text; 41] = [
     Text::Refresh,
     Text::Settings,
     Text::Exit,
@@ -189,6 +191,7 @@ const ALL_TEXTS: [Text; 40] = [
     Text::UpdateTitle,
     Text::WingetGuide,
     Text::AutostartFailed,
+    Text::AlreadyRunning,
 ];
 
 fn ja(key: Text) -> &'static str {
@@ -235,6 +238,7 @@ fn ja(key: Text) -> &'static str {
             "winget で入れた NORN は、次のコマンドで更新できます。コマンドはクリップボードにコピーしました。\n\n{}"
         }
         Text::AutostartFailed => "Windows の起動時に起動する設定を変えられませんでした: {}",
+        Text::AlreadyRunning => "NORN は既に起動しています。",
     }
 }
 
@@ -282,6 +286,7 @@ fn en(key: Text) -> &'static str {
             "NORN was installed with winget. Update it with this command, which has been copied to the clipboard:\n\n{}"
         }
         Text::AutostartFailed => "Could not change Start with Windows: {}",
+        Text::AlreadyRunning => "NORN is already running.",
     }
 }
 
