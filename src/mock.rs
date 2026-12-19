@@ -41,7 +41,7 @@ pub fn mock_outcome(service: ServiceId, count: u32, now: i64) -> Outcome {
             five_hour: Some(Window { percent: percent(17, 13), resets_at: Some(now + 3 * HOUR_SECS) }),
             weekly: Some(Window { percent: percent(59, 3), resets_at: Some(now + 3 * 24 * HOUR_SECS) }),
             models: vec![ModelWindow {
-                model: "Model".to_string(),
+                model: "Fable".to_string(),
                 window: Window { percent: percent(0, 1), resets_at: Some(now + 3 * 24 * HOUR_SECS) },
             }],
         }),
