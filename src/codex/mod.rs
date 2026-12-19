@@ -3,7 +3,6 @@
 
 pub mod api;
 pub mod locate;
-pub mod rpc;
 
 use std::io::Write;
 use std::os::windows::process::CommandExt;
@@ -14,9 +13,9 @@ use serde_json::json;
 
 use crate::poller::Source;
 use crate::process::{CREATE_NO_WINDOW, spawn_line_reader, wait_or_kill};
+use crate::rpc::Session;
 use crate::state::{Failure, FailureKind, Outcome};
 use locate::Located;
-use rpc::{RpcError, Session};
 
 /// 1つの要求の応答を待つ時間。
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(20);
@@ -38,11 +37,7 @@ pub fn read_usage<W: Write>(session: &mut Session<W>) -> Outcome {
             Some(usage) => Outcome::Fetched(usage),
             None => Outcome::Failed(Failure::new(FailureKind::Protocol, "the rate limit response is not an object")),
         },
-        Err(RpcError::Timeout(detail)) => Outcome::Failed(Failure::new(FailureKind::Network, detail)),
-        Err(RpcError::Closed(detail)) => Outcome::Failed(Failure::new(FailureKind::Server, detail)),
-        Err(RpcError::Remote { code, message }) => {
-            Outcome::Failed(Failure::new(FailureKind::Server, format!("{message} (code {code:?})")))
-        }
+        Err(error) => Outcome::Failed(error.into()),
     }
 }
 

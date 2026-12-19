@@ -19,6 +19,7 @@ pub trait Source: Send {
 pub enum ServiceId {
     Claude,
     Codex,
+    Muse,
 }
 
 /// 取得のスレッドが使う、外の世界とのつなぎ。

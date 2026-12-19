@@ -23,6 +23,8 @@ pub enum Outcome {
     Expired,
     /// ログインし直すまで取得できない（更新を3回続けて失敗した、または資格情報が無い）。
     NeedsLogin,
+    /// ログインしているが、使用量の枠のあるプラン（サブスクリプション）が無い。
+    NoPlan,
     Failed(Failure),
 }
 
@@ -35,7 +37,7 @@ pub struct Failure {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FailureKind {
-    /// Claude Code・Codex が見つからない。
+    /// Claude Code・Codex・Muse Code が見つからない。
     NotInstalled,
     /// 接続できない・時間切れ。
     Network,
@@ -63,6 +65,7 @@ pub enum Status {
     },
     Expired,
     NeedsLogin,
+    NoPlan,
     Failed(Failure),
 }
 
@@ -103,6 +106,7 @@ impl ServiceState {
             },
             Outcome::Expired => Status::Expired,
             Outcome::NeedsLogin => Status::NeedsLogin,
+            Outcome::NoPlan => Status::NoPlan,
             Outcome::Failed(failure) => Status::Failed(failure),
         };
         ServiceState { last, status, last_attempt: Some(now) }
@@ -163,6 +167,7 @@ mod tests {
             Outcome::RateLimited { retry_after: Some(60) },
             Outcome::Expired,
             Outcome::NeedsLogin,
+            Outcome::NoPlan,
             Outcome::Failed(Failure::new(FailureKind::Network, "timeout")),
         ] {
             let next = ok.apply(400, outcome);

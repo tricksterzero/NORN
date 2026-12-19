@@ -1,4 +1,4 @@
-//! NORN — Claude と Codex の使用量を Windows のタスクバーに表示する常駐アプリ。
+//! NORN — Claude・Codex・Muse Code の使用量を Windows のタスクバーに表示する常駐アプリ。
 //!
 //! 今は取得の部分だけで、指定したサービスの使用量を取得のスレッドで1回ずつ取得して表示する。
 
@@ -6,8 +6,10 @@ mod claude;
 mod codex;
 mod http;
 mod idle;
+mod muse;
 mod poller;
 mod process;
+mod rpc;
 mod state;
 #[cfg(test)]
 mod test_dir;
@@ -21,7 +23,7 @@ use poller::{Environment, Poller, ServiceId, Source};
 use state::{ServiceState, Status};
 use usage::Window;
 
-/// 取得を待つ上限（Claude Code の更新・Codex の起動を含む）。
+/// 取得を待つ上限（Claude Code の更新・Codex と Muse Code の起動を含む）。
 const WAIT_LIMIT: Duration = Duration::from_secs(180);
 
 fn describe_window(name: &str, window: &Window, now: i64) -> String {
@@ -65,8 +67,11 @@ fn main() {
     if args.iter().any(|a| a == "--codex") {
         sources.push((ServiceId::Codex, Box::new(codex::CodexSource::system())));
     }
+    if args.iter().any(|a| a == "--muse") {
+        sources.push((ServiceId::Muse, Box::new(muse::MuseSource::system())));
+    }
     if sources.is_empty() {
-        eprintln!("usage: NORN [--claude] [--codex]   (fetches each selected service once)");
+        eprintln!("usage: NORN [--claude] [--codex] [--muse]   (fetches each selected service once)");
         std::process::exit(2);
     }
 

@@ -1,10 +1,12 @@
-//! `codex app-server --stdio` との JSON-RPC（1行に1つの JSON）のやり取り。
+//! 子プロセス（`codex app-server --stdio`・`muse serve`）との JSON-RPC（1行に1つの JSON）のやり取り。
 
 use std::io::Write;
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
+
+use crate::state::{Failure, FailureKind};
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum RpcError {
@@ -16,34 +18,63 @@ pub enum RpcError {
     Remote { code: Option<i64>, message: String },
 }
 
-/// 1つの app-server とのやり取り。要求は1つずつ送り、応答を待ってから次を送る。
+impl From<RpcError> for Failure {
+    /// 時間切れは接続の失敗、相手が終わった・エラーを返したときは相手の失敗として扱う。
+    fn from(error: RpcError) -> Failure {
+        match error {
+            RpcError::Timeout(detail) => Failure::new(FailureKind::Network, detail),
+            RpcError::Closed(detail) => Failure::new(FailureKind::Server, detail),
+            RpcError::Remote { code, message } => {
+                Failure::new(FailureKind::Server, format!("{message} (code {code:?})"))
+            }
+        }
+    }
+}
+
+/// 1つの子プロセスとのやり取り。要求は1つずつ送り、応答を待ってから次を送る。
 pub struct Session<W: Write> {
     writer: W,
     lines: mpsc::Receiver<String>,
     next_id: i64,
     timeout: Duration,
+    /// 送るメッセージに `"jsonrpc": "2.0"` を付けるか（`muse serve` は必須、`codex app-server` は省く形）。
+    jsonrpc_version: bool,
 }
 
 impl<W: Write> Session<W> {
-    /// `writer` は相手の stdin、`lines` は相手の stdout の各行。
+    /// `writer` は相手の stdin、`lines` は相手の stdout の各行。送るメッセージに `jsonrpc` を付けない。
     pub fn new(writer: W, lines: mpsc::Receiver<String>, timeout: Duration) -> Self {
-        Self { writer, lines, next_id: 1, timeout }
+        Self { writer, lines, next_id: 1, timeout, jsonrpc_version: false }
+    }
+
+    /// 送るメッセージに `"jsonrpc": "2.0"` を付ける。
+    pub fn with_jsonrpc_version(self) -> Self {
+        Self { jsonrpc_version: true, ..self }
     }
 
     fn send(&mut self, message: &Value) -> Result<(), RpcError> {
+        let mut message = message.clone();
+        if self.jsonrpc_version {
+            message["jsonrpc"] = json!("2.0");
+        }
         let mut line = message.to_string();
         line.push('\n');
         self.writer
             .write_all(line.as_bytes())
             .and_then(|_| self.writer.flush())
-            .map_err(|e| RpcError::Closed(format!("cannot write to codex: {e}")))
+            .map_err(|e| RpcError::Closed(format!("cannot write to the child process: {e}")))
     }
 
     /// 要求を送り、同じ ID の応答の `result` を返す。関係のない通知・要求・応答は読み飛ばす。
+    /// `params` が `null` なら、`params` を付けずに送る（引数の無いメソッド）。
     pub fn request(&mut self, method: &str, params: Value) -> Result<Value, RpcError> {
         let id = self.next_id;
         self.next_id += 1;
-        self.send(&json!({ "id": id, "method": method, "params": params }))?;
+        let mut message = json!({ "id": id, "method": method });
+        if !params.is_null() {
+            message["params"] = params;
+        }
+        self.send(&message)?;
 
         let deadline = Instant::now() + self.timeout;
         loop {
@@ -54,7 +85,7 @@ impl<W: Write> Session<W> {
                     return Err(RpcError::Timeout(format!("no answer to {method}")));
                 }
                 Err(mpsc::RecvTimeoutError::Disconnected) => {
-                    return Err(RpcError::Closed(format!("codex exited during {method}")));
+                    return Err(RpcError::Closed(format!("the child process exited during {method}")));
                 }
             };
             let Ok(message) = serde_json::from_str::<Value>(&line) else { continue };
@@ -68,7 +99,7 @@ impl<W: Write> Session<W> {
                     message: error
                         .get("message")
                         .and_then(Value::as_str)
-                        .unwrap_or("codex returned an error")
+                        .unwrap_or("the child process returned an error")
                         .to_string(),
                 });
             }
@@ -131,6 +162,35 @@ mod tests {
         let sent = written(s);
         assert_eq!(sent[1], json!({"method": "initialized"}));
         assert_eq!(sent[2]["id"], 2);
+    }
+
+    #[test]
+    fn jsonrpc_version_is_added_only_when_asked() {
+        let mut s = session(&[r#"{"id":1,"result":{}}"#]).with_jsonrpc_version();
+        s.request("a", Value::Null).unwrap();
+        s.notify("initialized").unwrap();
+        assert_eq!(
+            written(s),
+            vec![json!({"jsonrpc": "2.0", "id": 1, "method": "a"}), json!({"jsonrpc": "2.0", "method": "initialized"})]
+        );
+        let mut s = session(&[]);
+        s.notify("initialized").unwrap();
+        assert!(written(s)[0].get("jsonrpc").is_none());
+    }
+
+    #[test]
+    fn null_params_are_omitted() {
+        let mut s = session(&[r#"{"id":1,"result":{}}"#]);
+        s.request("usage/read", Value::Null).unwrap();
+        assert_eq!(written(s), vec![json!({"id": 1, "method": "usage/read"})]);
+    }
+
+    #[test]
+    fn errors_become_failures() {
+        assert_eq!(Failure::from(RpcError::Timeout("t".into())).kind, FailureKind::Network);
+        assert_eq!(Failure::from(RpcError::Closed("c".into())).kind, FailureKind::Server);
+        let remote = Failure::from(RpcError::Remote { code: Some(-1), message: "bad".into() });
+        assert_eq!((remote.kind, remote.detail.as_str()), (FailureKind::Server, "bad (code Some(-1))"));
     }
 
     #[test]
