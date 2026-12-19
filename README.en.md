@@ -76,7 +76,7 @@ When Explorer restarts or a monitor is reconnected, NORN places the bars in the 
 
 Left-click the bars to show the following for each service. Click anywhere else or press Esc to close it.
 
-![The popup shown by left-clicking the bars (Japanese display). For each service, the usage, the reset date and time, the time left, and the time it was fetched](screenshots/popup.png)
+![The popup shown by left-clicking the bars. For each service, the usage, the reset date and time, the time left, and the time it was fetched](screenshots/popup-en.png)
 
 - The usage of the 5-hour and weekly limits, the reset date and time, and the time left until the reset
 - Weekly limits per model (for Claude and Codex, when the usage response includes them)
@@ -115,7 +115,7 @@ NORN fetches the usage every 5 minutes. While there is no keyboard or mouse inpu
 
 Open the dialog with "Settings..." in the right-click menu. Pressing "OK" saves the settings and applies them right away. The NORN version (for example, `NORN v0.1.0`) is shown at the bottom left of the dialog. You can also check the version on the "Details" tab of the `NORN.exe` properties.
 
-![The settings dialog (Japanese display)](screenshots/settings.png)
+![The settings dialog](screenshots/settings-en.png)
 
 | Item | Description |
 |---|---|
