@@ -86,7 +86,7 @@ mod tests {
     const WINSTATS: Rect = Rect { x: 0, y: 1076, w: 160, h: 60 };
 
     #[test]
-    fn main_taskbar_of_this_pc_yields_to_winstats() {
+    fn measured_main_taskbar_yields_to_winstats() {
         // 実機で読んだメインのタスクバー（縦置き、幅 160）。
         let placed = place(&vertical(Some(1137), vec![NOTIFY, WINSTATS]), 66);
         assert_eq!(placed, Some(Rect { x: 0, y: 1010, w: 160, h: 66 }));
